@@ -14,7 +14,8 @@ from transformers import AutoModel, AutoModelForSequenceClassification, AutoToke
 MODEL_NAME = os.environ.get("SIMILARITY_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
 RERANKER_NAME = os.environ.get("SIMILARITY_RERANKER", "cross-encoder/ms-marco-MiniLM-L-6-v2")
 CHUNK_SIZE = 1200
-EVIDENCE_CACHE_VERSION = 2
+EVIDENCE_CACHE_VERSION = 3
+ALGORITHM_VERSION = os.environ.get("SIMILARITY_ALGORITHM_VERSION", "composite-v2")
 STOP_WORDS = {
     "about", "across", "also", "analysis", "approach", "based", "baseline", "between", "both", "can",
     "data", "document", "documents", "each", "effectiveness", "evaluated", "evaluation", "extends", "from",
@@ -27,6 +28,39 @@ GENERIC_METHOD_TERMS = {
     "deep", "embedding", "embeddings", "framework", "learning", "machine", "model", "models",
     "neural", "ranking", "retrieval", "search", "semantic", "system", "systems", "transformer",
 }
+FEATURE_RULES = {
+    "Domain": ["education", "health", "finance", "agriculture", "campus", "retail", "security", "social", "environment", "library"],
+    "Technology": ["laravel", "php", "python", "javascript", "react", "tensorflow", "pytorch", "database", "api", "mobile", "web"],
+    "Methodology": ["machine learning", "natural language", "semantic", "classification", "recommendation", "optimization", "survey", "experiment", "case study", "retrieval"],
+    "Data / Dataset": ["dataset", "manuscript", "document", "image", "video", "sensor", "survey", "transaction", "repository", "text"],
+    "Contribution": ["prediction", "detection", "recommendation", "ranking", "analysis", "visualization", "framework", "evaluation", "prototype", "crud"],
+}
+
+
+def score_weights() -> dict[str, float]:
+    configured = {
+        "semantic": os.environ.get("SIMILARITY_SEMANTIC_WEIGHT", "0.50"),
+        "passage": os.environ.get("SIMILARITY_PASSAGE_WEIGHT", "0.30"),
+        "feature": os.environ.get("SIMILARITY_FEATURE_WEIGHT", "0.20"),
+    }
+    try:
+        weights = {name: max(0.0, float(value)) for name, value in configured.items()}
+    except (TypeError, ValueError):
+        weights = {"semantic": 0.50, "passage": 0.30, "feature": 0.20}
+
+    total = sum(weights.values())
+    if total <= 0:
+        return {"semantic": 0.50, "passage": 0.30, "feature": 0.20}
+
+    return {name: value / total for name, value in weights.items()}
+
+
+def composite_similarity(semantic: int, passage: int, feature: int, weights: dict[str, float]) -> int:
+    return round(
+        semantic * weights["semantic"]
+        + passage * weights["passage"]
+        + feature * weights["feature"]
+    )
 
 
 def split_chunks(text: str, page: str) -> list[dict]:
@@ -91,6 +125,32 @@ def extract_text(path: str, max_characters: int = 12000, max_pdf_pages: int = 6)
 def clean_text(value: str) -> str:
     value = re.sub(r"(\w)-\s+(\w)", r"\1\2", str(value or ""))
     return re.sub(r"\s+", " ", value).strip()
+
+
+def extract_features(text: str) -> dict[str, list[str]]:
+    lowered = clean_text(text).lower()
+    return {
+        label: [term for term in terms if term in lowered]
+        for label, terms in FEATURE_RULES.items()
+    }
+
+
+def compare_features(source: dict[str, list[str]], reference: dict[str, list[str]]) -> tuple[int, list[dict]]:
+    comparison = []
+    scores = []
+    for label in FEATURE_RULES:
+        source_values = source.get(label, [])
+        reference_values = reference.get(label, [])
+        overlap = bool(set(source_values).intersection(reference_values))
+        if source_values or reference_values:
+            scores.append(100 if overlap else 0)
+        comparison.append({
+            "feature": label,
+            "proposed": ", ".join(source_values) or "Not detected",
+            "related": ", ".join(reference_values) or "Not detected",
+            "overlap": overlap,
+        })
+    return (round(sum(scores) / len(scores)) if scores else 0), comparison
 
 
 def mean_pooling(model_output, attention_mask):
@@ -235,6 +295,7 @@ def match_evidence(target_chunks: list[dict], target_vectors, reference_chunks: 
         "source_page": source["page"],
         "reference_excerpt": reference["text"][:360],
         "reference_page": reference["page"],
+        "passage_similarity": max(0, min(100, round(reranker_score * 100))),
     }
 
 
@@ -254,8 +315,13 @@ def main():
     proposal_text = clean_text(" ".join([
         proposal.get("title") or "",
         proposal.get("problem") or "",
+        proposal.get("existing_solutions") or "",
+        proposal.get("research_gaps") or "",
         proposal.get("objectives") or "",
-        proposal.get("solution") or "",
+        proposal.get("proposed_solution") or proposal.get("solution") or "",
+        proposal.get("target_users") or "",
+        proposal.get("technologies") or "",
+        proposal.get("methodology") or "",
     ]))
     target_text = clean_text(extract_text(request["document_path"]))
     target_text = clean_text(" ".join([
@@ -273,31 +339,48 @@ def main():
     if proposal_text:
         target_chunks.insert(0, {"page": "Proposal details", "text": proposal_text[:CHUNK_SIZE]})
     target_vectors = encode([chunk["text"] for chunk in target_chunks], tokenizer, model)
+    target_features = extract_features(proposal_text + " " + target_text)
     records = []
     missing = []
+    manuscripts_skipped = 0
     manuscripts = request.get("manuscripts", [])
     cache_changed = False
+    weights = score_weights()
 
     for manuscript in manuscripts:
         key = manuscript["checksum"]
-        if key in cache:
+        source_path = Path(manuscript.get("file_path") or "")
+        if not source_path.is_file():
+            manuscripts_skipped += 1
+            continue
+
+        if key in cache and "vector" in cache[key] and "excerpt" in cache[key]:
             manuscript["vector"] = cache[key]["vector"]
             manuscript["excerpt"] = cache[key]["excerpt"]
+            manuscript["feature_text"] = cache[key].get("feature_text", "")
         else:
-            text = clean_text(extract_text(manuscript["file_path"]))
+            try:
+                text = clean_text(extract_text(manuscript["file_path"]))
+            except Exception:
+                manuscripts_skipped += 1
+                continue
+            if not text:
+                manuscripts_skipped += 1
+                continue
             text = clean_text(" ".join([
                 text,
                 manuscript.get("title") or "",
                 manuscript.get("abstract") or "",
             ]))
             missing.append((key, manuscript, text[:12000]))
+            manuscript["feature_text"] = text[:12000]
         records.append(manuscript)
 
     if missing:
         vectors = encode([item[2] for item in missing], tokenizer, model)
         for index, (key, manuscript, text) in enumerate(missing):
             vector = vectors[index].tolist()
-            cache[key] = {"vector": vector, "excerpt": text[:320]}
+            cache[key] = {"vector": vector, "excerpt": text[:320], "feature_text": text}
             manuscript["vector"] = vector
             manuscript["excerpt"] = text[:320]
         cache_changed = True
@@ -306,16 +389,22 @@ def main():
     records_by_slug = {}
     for manuscript in records:
         records_by_slug[manuscript["slug"]] = manuscript
-        score = float(torch.tensor(manuscript["vector"]).dot(target_vector))
+        semantic_similarity = max(0, min(100, round(float(torch.tensor(manuscript["vector"]).dot(target_vector)) * 100)))
+        reference_features = extract_features(" ".join([
+            manuscript.get("feature_text", ""), manuscript.get("title", ""), manuscript.get("abstract", ""),
+        ]))
+        feature_similarity, feature_comparison = compare_features(target_features, reference_features)
         matches.append({
             "slug": manuscript["slug"],
             "title": manuscript["title"],
             "authors": manuscript.get("authors") or "Unknown authors",
-            "score": max(0, min(100, round(score * 100))),
+            "semantic_similarity": semantic_similarity,
+            "feature_similarity": feature_similarity,
+            "feature_comparison": feature_comparison,
             "excerpt": manuscript.get("excerpt", "") or "No readable excerpt was found.",
         })
 
-    matches.sort(key=lambda item: item["score"], reverse=True)
+    matches.sort(key=lambda item: item["semantic_similarity"], reverse=True)
     reviewed_matches = []
     for match in matches[:10]:
         reference_chunks, evidence_cache_changed = evidence_chunks(
@@ -328,17 +417,53 @@ def main():
             reranker_tokenizer,
             reranker_model,
         ))
+        match["score_components"] = {
+            "semantic": match["semantic_similarity"],
+            "passage": match["passage_similarity"],
+            "feature": match["feature_similarity"],
+        }
+        match["score"] = composite_similarity(
+            match["semantic_similarity"],
+            match["passage_similarity"],
+            match["feature_similarity"],
+            weights,
+        )
         cache_changed = cache_changed or evidence_cache_changed
         if match["category"] != "No meaningful overlap":
             reviewed_matches.append(match)
 
-    matches = reviewed_matches[:5]
+    matches = sorted(reviewed_matches, key=lambda item: item["score"], reverse=True)[:5]
+
+    feature_matrix = [
+        {
+            "slug": match["slug"],
+            "title": match["title"],
+            "score": match["score"],
+            "semantic_similarity": match["semantic_similarity"],
+            "passage_similarity": match["passage_similarity"],
+            "feature_similarity": match.get("feature_similarity", 0),
+            "features": match.get("feature_comparison", []),
+        }
+        for match in matches
+    ]
 
     if cache_changed:
         cache_path.write_text(json.dumps(cache), encoding="utf-8")
 
     score = matches[0]["score"] if matches else 0
-    print(json.dumps({"score": score, "matches": matches, "papers_analyzed": len(manuscripts)}))
+    components = {
+        "weights": {name: round(value * 100) for name, value in weights.items()},
+        "top_match": matches[0]["score_components"] if matches else None,
+    }
+    print(json.dumps({
+        "score": score,
+        "matches": matches,
+        "feature_matrix": feature_matrix,
+        "papers_analyzed": len(records),
+        "manuscripts_skipped": manuscripts_skipped,
+        "algorithm_version": ALGORITHM_VERSION,
+        "score_components": components,
+    }))
 
 
 if __name__ == "__main__":

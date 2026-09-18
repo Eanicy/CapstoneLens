@@ -4,9 +4,9 @@
     <section class="page-wide">
         <header class="page-header">
             <div>
-                <a class="button" href="{{ route('repository.show', $manuscript) }}" style="margin-bottom: 18px;">
+                <a class="button" href="{{ $backUrl }}" style="margin-bottom: 18px;">
                     <span class="material-symbols-outlined">arrow_back</span>
-                    Back to Details
+                    {{ $backLabel }}
                 </a>
                 <h1 class="page-title">PDF Viewer</h1>
                 <p class="page-subtitle">{{ $manuscript->title }}</p>
@@ -18,17 +18,25 @@
             </div>
         </header>
 
-        <article class="viewer-shell">
+        <p class="viewer-protection-notice">
+            <span class="material-symbols-outlined" aria-hidden="true">shield_lock</span>
+            Watermarked, session-bound image preview. Extraction is discouraged and access is audited; screenshots and developer tools can still capture displayed pixels.
+        </p>
+
+        <article class="viewer-shell" data-protected-viewer tabindex="0" aria-label="Protected manuscript preview">
             <div class="viewer-pages">
                 @for ($viewerPage = 1; $viewerPage <= max(1, $pageCount ?? 1); $viewerPage++)
                     <figure class="viewer-page">
-                        <img
-                            class="viewer-page-image"
-                            src="{{ route('repository.viewer.page', [$manuscript, $viewerPage]) }}"
-                            alt="Rendered page {{ $viewerPage }} of {{ $manuscript->title }}"
-                            draggable="false"
-                            loading="lazy"
-                        >
+                        <div class="viewer-page-protected">
+                            <img
+                                class="viewer-page-image"
+                                src="{{ $pageUrl($viewerPage) }}"
+                                alt="Rendered page {{ $viewerPage }} of {{ $manuscript->title }}"
+                                draggable="false"
+                                loading="lazy"
+                            >
+                            <span class="viewer-page-guard" aria-hidden="true"></span>
+                        </div>
                         <figcaption>Page {{ $viewerPage }}</figcaption>
                     </figure>
                 @endfor
@@ -37,8 +45,24 @@
     </section>
 
     <script>
-        document.querySelectorAll('.viewer-page-image').forEach((image) => {
-            image.addEventListener('contextmenu', (event) => event.preventDefault());
+        const protectedViewer = document.querySelector('[data-protected-viewer]');
+        const preventViewerAction = (event) => event.preventDefault();
+
+        ['contextmenu', 'dragstart', 'selectstart', 'copy'].forEach((eventName) => {
+            protectedViewer?.addEventListener(eventName, preventViewerAction);
+        });
+
+        document.addEventListener('keydown', (event) => {
+            if (!protectedViewer || (!protectedViewer.matches(':hover') && !protectedViewer.contains(document.activeElement))) {
+                return;
+            }
+
+            const blockedShortcut = (event.ctrlKey || event.metaKey)
+                && ['c', 'p', 's', 'u'].includes(event.key.toLowerCase());
+
+            if (blockedShortcut) {
+                event.preventDefault();
+            }
         });
     </script>
 @endsection

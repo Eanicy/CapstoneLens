@@ -10,7 +10,7 @@ class SimilarityAnalyzer
 {
     /**
      * @param  array<string, mixed>  $proposal
-     * @return array{score: int, matches: array<int, array<string, mixed>>, papers_analyzed: int}
+     * @return array{score: int, matches: array<int, array<string, mixed>>, papers_analyzed: int, manuscripts_skipped: int, algorithm_version: string, score_components: array<string, mixed>}
      */
     public function analyze(string $documentPath, array $proposal = []): array
     {
@@ -19,6 +19,7 @@ class SimilarityAnalyzer
             'proposal' => $proposal,
             'cache_path' => storage_path('app/private/similarity/corpus-cache.json'),
             'manuscripts' => Manuscript::query()
+                ->where('workflow_status', Manuscript::STATUS_PUBLISHED)
                 ->get(['id', 'slug', 'title', 'authors', 'abstract', 'file_path', 'checksum'])
                 ->map(fn (Manuscript $manuscript): array => [
                     'id' => $manuscript->id,
@@ -43,6 +44,10 @@ class SimilarityAnalyzer
             $environment['PYTHONPATH'] = $pythonPath;
         }
         $environment['SIMILARITY_RERANKER'] = config('services.similarity.reranker');
+        $environment['SIMILARITY_ALGORITHM_VERSION'] = config('services.similarity.algorithm_version');
+        $environment['SIMILARITY_SEMANTIC_WEIGHT'] = (string) config('services.similarity.semantic_weight');
+        $environment['SIMILARITY_PASSAGE_WEIGHT'] = (string) config('services.similarity.passage_weight');
+        $environment['SIMILARITY_FEATURE_WEIGHT'] = (string) config('services.similarity.feature_weight');
 
         $result = Process::path(base_path())
             ->timeout((int) config('services.similarity.timeout', 600))

@@ -4,14 +4,14 @@
     <section class="page-wide">
         <header class="page-header">
             <div>
-                <h1 class="page-title">Welcome back, Alex.</h1>
+                <h1 class="page-title">Welcome back, {{ auth()->user()->name }}.</h1>
                 <p class="page-subtitle">Ready to make progress on your thesis today?</p>
             </div>
             <div class="actions">
                 <button class="button" type="button" aria-label="Notifications">
                     <span class="material-symbols-outlined">notifications</span>
                 </button>
-                <div class="avatar" style="width: 46px; height: 46px; border-width: 2px; font-size: 16px;">AM</div>
+                <div class="avatar" style="width: 46px; height: 46px; border-width: 2px; font-size: 16px;">{{ strtoupper(substr(auth()->user()->name, 0, 2)) }}</div>
             </div>
         </header>
 
@@ -21,7 +21,7 @@
                     <span class="material-symbols-outlined">add_circle</span>
                 </div>
                 <h2>Submit New Idea</h2>
-                <p>Start the validation process by submitting your capstone or thesis proposal for feasibility and similarity checks.</p>
+                <p>Start the validation process by submitting your capstone or thesis proposal for assessment and similarity checks.</p>
                 <span class="arrow-link">Get Started <span class="material-symbols-outlined">arrow_forward</span></span>
             </a>
 
@@ -75,7 +75,7 @@
                     <ul class="check-list">
                         <li><span class="material-symbols-outlined" style="color: var(--primary);">check_circle</span>Topic Selection</li>
                         <li><span class="material-symbols-outlined" style="color: var(--primary);">check_circle</span>Initial Literature Review</li>
-                        <li><span class="material-symbols-outlined">radio_button_unchecked</span>Feasibility Approval</li>
+                        <li><span class="material-symbols-outlined">radio_button_unchecked</span>Assessment Approval</li>
                         <li><span class="material-symbols-outlined">radio_button_unchecked</span>Similarity Clearance</li>
                     </ul>
                 </div>
