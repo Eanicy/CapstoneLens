@@ -1,0 +1,7 @@
+file 'D:\CapstoneLens\CapstoneLens\test\.work\segments\segment_01.mp4'
+file 'D:\CapstoneLens\CapstoneLens\test\.work\segments\segment_02.mp4'
+file 'D:\CapstoneLens\CapstoneLens\test\.work\segments\segment_03.mp4'
+file 'D:\CapstoneLens\CapstoneLens\test\.work\segments\segment_04.mp4'
+file 'D:\CapstoneLens\CapstoneLens\test\.work\segments\segment_05.mp4'
+file 'D:\CapstoneLens\CapstoneLens\test\.work\segments\segment_06.mp4'
+file 'D:\CapstoneLens\CapstoneLens\test\.work\segments\segment_07.mp4'

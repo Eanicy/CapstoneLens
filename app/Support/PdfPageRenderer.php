@@ -3,6 +3,7 @@
 namespace App\Support;
 
 use App\Models\Manuscript;
+use App\Services\PrivateFileStorage;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
@@ -11,6 +12,8 @@ use Symfony\Component\Process\Process;
 
 class PdfPageRenderer
 {
+    public function __construct(private readonly PrivateFileStorage $storage) {}
+
     public function render(Manuscript $manuscript, int $page): string
     {
         if ($page < 1) {
@@ -23,61 +26,54 @@ class PdfPageRenderer
             return $cachePath;
         }
 
-        if (! Storage::disk('local')->exists($manuscript->file_path)) {
-            throw new RuntimeException('The source PDF could not be found.');
-        }
-
         $targetPath = Storage::disk('local')->path($cachePath);
         $outputPrefix = mb_substr($targetPath, 0, -4);
 
         File::ensureDirectoryExists(dirname($targetPath));
 
-        $process = new Process([
-            $this->binary('pdftoppm'),
-            '-png',
-            '-f',
-            (string) $page,
-            '-l',
-            (string) $page,
-            '-singlefile',
-            '-r',
-            '140',
-            Storage::disk('local')->path($manuscript->file_path),
-            $outputPrefix,
-        ]);
-        $process->setTimeout(90);
-        $process->run();
+        $this->storage->withLocalPath($manuscript->disk, $manuscript->file_path, function (string $sourcePath) use ($page, $outputPrefix, $targetPath): void {
+            $process = new Process([
+                $this->binary('pdftoppm'),
+                '-png',
+                '-f',
+                (string) $page,
+                '-l',
+                (string) $page,
+                '-singlefile',
+                '-r',
+                '140',
+                $sourcePath,
+                $outputPrefix,
+            ]);
+            $process->setTimeout(90);
+            $process->run();
 
-        if (! $process->isSuccessful() || ! File::exists($targetPath)) {
-            throw new RuntimeException('The PDF page could not be rendered.');
-        }
+            if (! $process->isSuccessful() || ! File::exists($targetPath)) {
+                throw new RuntimeException('The PDF page could not be rendered.');
+            }
+        });
 
         return $cachePath;
     }
 
     public function pageCount(Manuscript $manuscript): ?int
     {
-        if (! Storage::disk('local')->exists($manuscript->file_path)) {
-            return null;
-        }
-
         try {
-            $process = new Process([
-                $this->binary('pdfinfo'),
-                Storage::disk('local')->path($manuscript->file_path),
-            ]);
+            $output = $this->storage->withLocalPath($manuscript->disk, $manuscript->file_path, function (string $sourcePath): string {
+                $process = new Process([$this->binary('pdfinfo'), $sourcePath]);
+                $process->setTimeout(30);
+                $process->run();
+
+                return $process->isSuccessful() ? $process->getOutput() : '';
+            });
         } catch (RuntimeException) {
             return null;
         }
-
-        $process->setTimeout(30);
-        $process->run();
-
-        if (! $process->isSuccessful()) {
+        if (! is_string($output) || $output === '') {
             return null;
         }
 
-        preg_match('/^Pages:\s+(\d+)\s*$/mi', $process->getOutput(), $matches);
+        preg_match('/^Pages:\s+(\d+)\s*$/mi', $output, $matches);
 
         return isset($matches[1]) ? (int) $matches[1] : null;
     }

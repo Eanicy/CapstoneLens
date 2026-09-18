@@ -3,6 +3,10 @@
 .env
 .env.backup
 .env.production
+database/*.sqlite
+database/*.sqlite-shm
+database/*.sqlite-wal
+backups/
 .phpactor.json
 .phpunit.result.cache
 /.codex
