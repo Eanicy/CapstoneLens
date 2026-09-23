@@ -11,7 +11,7 @@ class AssessmentContextBuilder
     private const MAX_PITCH_CHARS = 4000;
 
     /**
-     * @param  array{online_sources?: array<int, array<string, mixed>>, local_sources?: array<int, array<string, mixed>>, metadata?: array<string, mixed>}  $research
+     * @param  array{online_sources?: array<int, array<string, mixed>>, online_other_sources?: array<int, array<string, mixed>>, local_sources?: array<int, array<string, mixed>>, metadata?: array<string, mixed>}  $research
      * @return array<string, mixed>
      */
     public function build(Proposal $proposal, array $research): array
@@ -32,8 +32,8 @@ class AssessmentContextBuilder
                 'transcript' => filled($pitchText) ? $this->text($pitchText, self::MAX_PITCH_CHARS) : null,
                 'warning' => filled($pitchText) ? null : 'Pitch transcription was unavailable; do not infer pitch-only claims.',
             ],
-            'online_academic_sources' => $this->sources($research['online_sources'] ?? []),
-            'local_manuscript_sources' => $this->sources($research['local_sources'] ?? []),
+            'online_academic_sources' => $this->sources($research['online_sources'] ?? [], 10),
+            'local_manuscript_sources' => $this->sources($research['local_sources'] ?? [], 3),
             'retrieval_metadata' => $research['metadata'] ?? [],
         ];
     }
@@ -56,9 +56,9 @@ class AssessmentContextBuilder
     }
 
     /** @param array<int, array<string, mixed>> $sources @return array<int, array<string, mixed>> */
-    private function sources(array $sources): array
+    private function sources(array $sources, int $limit): array
     {
-        return collect($sources)->take(3)->map(fn (array $source): array => [
+        return collect($sources)->take($limit)->map(fn (array $source): array => [
             'source_id' => $source['source_id'] ?? null,
             'title' => $this->text($source['title'] ?? null, 500),
             'authors' => array_values($source['authors'] ?? []),

@@ -187,6 +187,7 @@ class FinalManuscriptController extends Controller
             'manuscripts_skipped' => $analysis['manuscripts_skipped'] ?? 0,
             'algorithm_version' => $analysis['algorithm_version'] ?? null,
             'matches' => $analysis['matches'] ?? [],
+            'other_matches' => $analysis['other_matches'] ?? [],
             'feature_matrix' => $analysis['feature_matrix'] ?? [],
             'score_components' => $analysis['score_components'] ?? null,
             'checked_at' => now(),

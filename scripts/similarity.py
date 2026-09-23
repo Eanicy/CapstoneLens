@@ -404,9 +404,9 @@ def main():
             "excerpt": manuscript.get("excerpt", "") or "No readable excerpt was found.",
         })
 
-    matches.sort(key=lambda item: item["semantic_similarity"], reverse=True)
+    ranked_matches = sorted(matches, key=lambda item: item["semantic_similarity"], reverse=True)[:100]
     reviewed_matches = []
-    for match in matches[:10]:
+    for match in ranked_matches[:10]:
         reference_chunks, evidence_cache_changed = evidence_chunks(
             records_by_slug[match["slug"]], cache, tokenizer, model
         )
@@ -429,10 +429,17 @@ def main():
             weights,
         )
         cache_changed = cache_changed or evidence_cache_changed
-        if match["category"] != "No meaningful overlap":
-            reviewed_matches.append(match)
+        reviewed_matches.append(match)
 
-    matches = sorted(reviewed_matches, key=lambda item: item["score"], reverse=True)[:5]
+    matches = sorted(reviewed_matches, key=lambda item: item["score"], reverse=True)
+    other_matches = [
+        {
+            **match,
+            "category": "Lower-ranked candidate",
+            "reason": "This candidate is outside the top 10 and was not individually passage-reranked.",
+        }
+        for match in ranked_matches[10:]
+    ]
 
     feature_matrix = [
         {
@@ -458,6 +465,7 @@ def main():
     print(json.dumps({
         "score": score,
         "matches": matches,
+        "other_matches": other_matches,
         "feature_matrix": feature_matrix,
         "papers_analyzed": len(records),
         "manuscripts_skipped": manuscripts_skipped,

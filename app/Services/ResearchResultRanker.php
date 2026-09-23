@@ -10,7 +10,7 @@ class ResearchResultRanker
      * @param  array<string, mixed>  $proposalFields
      * @return array<int, array<string, mixed>>
      */
-    public function prepare(array $onlineWorks, array $localSources, array $proposalFields, int $limit = 3): array
+    public function prepare(array $onlineWorks, array $localSources, array $proposalFields, ?int $limit = null): array
     {
         $sources = [
             ...array_map(fn (array $source): array => $this->normalizeLocal($source), $localSources),
@@ -42,11 +42,15 @@ class ResearchResultRanker
 
         usort($sources, fn (array $left, array $right): int => $right['_rank'] <=> $left['_rank']);
 
-        return array_map(function (array $source): array {
+        $ranked = array_map(function (array $source): array {
             unset($source['_rank']);
 
             return $source;
-        }, array_slice($sources, 0, max(1, min(3, $limit))));
+        }, $sources);
+
+        return $limit === null
+            ? $ranked
+            : array_slice($ranked, 0, max(1, $limit));
     }
 
     /** @param array<string, mixed> $work */

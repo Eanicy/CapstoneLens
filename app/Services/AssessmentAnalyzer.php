@@ -40,6 +40,7 @@ class AssessmentAnalyzer
             'recommendations' => $assessment['recommendations'],
             'research_sources' => [
                 'online_academic' => $context['online_academic_sources'],
+                'online_academic_other' => $research['online_other_sources'] ?? [],
                 'local_manuscripts' => $context['local_manuscript_sources'],
             ],
             'retrieval_metadata' => array_merge($context['retrieval_metadata'], [

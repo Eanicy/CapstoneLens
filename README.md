@@ -12,14 +12,16 @@ The new assessment is qualitative only. It reports an overall recommendation and
 
 ## Research evidence
 
-Each assessment retrieves a small, bounded evidence set from two independent collections:
+Each assessment retrieves and ranks evidence from two independent collections:
 
-- OpenAlex online academic works, using only concise technical/research query terms derived from proposal fields.
+- OpenAlex online academic works, using only concise technical/research query terms derived from proposal fields. Up to 100 unique candidates are retained, ranked by local embedding similarity, and cross-encoder reranked within the strongest 50. The top 10 are supplied to the AI assessment and the remaining lower-ranked candidates (up to 90) are saved for the expandable **Other retrieved online papers** section.
 - Published CapstoneLens manuscripts (`workflow_status = published`) only.
 
 Online and local comparisons are shown separately. Every source comparison identifies shared elements, meaningful differences, and the implication for novelty. A missing or unavailable provider produces a clearly labelled partial assessment; absence of search results is never treated as proof of novelty.
 
 The new proposal path does not call `SimilarityAnalyzer`, `scripts/similarity.py`, staged similarity uploads, `SimilarityReport` records, scores, or feature matrices. The legacy similarity-report routes remain available for historical compatibility and final-manuscript workflow where authorized.
+
+Final-manuscript intake uses the local similarity engine against the published repository. It retains up to 100 ranked local candidates: the top 10 receive detailed passage reranking, while the next 90 appear in an expandable **Other local manuscripts** section with their semantic ranking.
 
 ## Local AI runtime
 
@@ -29,7 +31,7 @@ Recommended demonstration-laptop limits (Ryzen 5 3500U / 8 GB RAM):
 
 - 8,192-token application context
 - 800-token maximum output
-- At most three online and three local sources
+- Up to ten online and three local sources in the assessment context
 - One local assessment generation at a time
 - Sequential pitch processing, retrieval, and generation
 
@@ -80,16 +82,21 @@ ASSESSMENT_LLM_GGUF_MODEL=Qwen3-1.7B-Q4_K_M.gguf
 ASSESSMENT_LLM_CONTEXT_TOKENS=8192
 ASSESSMENT_LLM_MAX_OUTPUT_TOKENS=800
 ASSESSMENT_LLM_TEMPERATURE=0
+ASSESSMENT_RESEARCH_RERANKER_ENABLED=true
+ASSESSMENT_RESEARCH_RERANK_LIMIT=50
+ASSESSMENT_RESEARCH_RERANK_TIMEOUT=120
 
 ACADEMIC_SEARCH_ENABLED=true
 OPENALEX_API_KEY=
 OPENALEX_BASE_URL=https://api.openalex.org
 OPENALEX_TIMEOUT=8
-OPENALEX_MAX_RESULTS=10
+OPENALEX_MAX_RESULTS=25
 ACADEMIC_SEARCH_CACHE_HOURS=24
 ```
 
-OpenAlex supports keyless development use. Supply `OPENALEX_API_KEY` only when deployment usage needs its applicable allowance; never commit the key. When OpenAlex is unavailable or rate-limited, assessment continues with local evidence where possible. If both evidence sources are unavailable, novelty is marked as insufficient evidence while other criteria may still use submitted proposal/pitch information.
+OpenAlex supports keyless development use. Supply `OPENALEX_API_KEY` only when deployment usage needs its applicable allowance; never commit the key. The application makes up to four focused searches and requests 25 results per search, producing at most 100 candidates before deduplication and ranking. When OpenAlex is unavailable or rate-limited, assessment continues with local evidence where possible. If both evidence sources are unavailable, novelty is marked as insufficient evidence while other criteria may still use submitted proposal/pitch information.
+
+For an end-to-end retrieval fixture that intentionally uses broad, well-published terms, see [the high-similarity OpenAlex test proposal](docs/HIGH-SIMILARITY-OPENALEX-PROPOSAL.md). It is a testing aid, not a student-submission template.
 
 ## Roles and repository workflow
 
@@ -105,7 +112,9 @@ Only accepted/published manuscripts are searchable as new assessment evidence. T
 powershell -NoProfile -ExecutionPolicy Bypass -File .\serve-local.ps1
 ```
 
-The supplied launcher starts the app at [http://127.0.0.1:8080](http://127.0.0.1:8080). Before real assessments, start the configured local inference server and manually verify an end-to-end pitch, retrieval, and assessment run on the target laptop.
+The supplied launcher starts the app at [http://127.0.0.1:8080](http://127.0.0.1:8080), starts the configured local `llama-server` when one is not already available on port 8081, and waits until its `/v1/models` endpoint is ready. When the launcher exits, it stops only the model-server process it started.
+
+By default it looks for `D:\CapstoneLens\models\Qwen3-1.7B-Q4_K_M.gguf` and a `llama-server.exe` installed on `PATH` or through WinGet. Set `ASSESSMENT_LLM_GGUF_PATH` and `LLAMA_SERVER_PATH` to override those paths. Use `-SkipLlm` only when deliberately running without local qualitative comparisons or when managing the server separately.
 
 ## Verification
 

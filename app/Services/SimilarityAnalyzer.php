@@ -10,7 +10,7 @@ class SimilarityAnalyzer
 {
     /**
      * @param  array<string, mixed>  $proposal
-     * @return array{score: int, matches: array<int, array<string, mixed>>, papers_analyzed: int, manuscripts_skipped: int, algorithm_version: string, score_components: array<string, mixed>}
+     * @return array{score: int, matches: array<int, array<string, mixed>>, other_matches: array<int, array<string, mixed>>, papers_analyzed: int, manuscripts_skipped: int, algorithm_version: string, score_components: array<string, mixed>}
      */
     public function analyze(string $documentPath, array $proposal = []): array
     {

@@ -64,6 +64,9 @@ return [
         'temperature' => (float) env('ASSESSMENT_LLM_TEMPERATURE', 0),
         'generation_lock' => env('ASSESSMENT_LLM_GENERATION_LOCK', 'capstonelens-assessment-generation'),
         'timeout' => env('ASSESSMENT_LLM_TIMEOUT', 600),
+        'research_reranker_enabled' => env('ASSESSMENT_RESEARCH_RERANKER_ENABLED', true),
+        'research_rerank_limit' => (int) env('ASSESSMENT_RESEARCH_RERANK_LIMIT', 50),
+        'research_rerank_timeout' => (int) env('ASSESSMENT_RESEARCH_RERANK_TIMEOUT', 120),
     ],
 
     'openalex' => [
@@ -71,7 +74,7 @@ return [
         'api_key' => env('OPENALEX_API_KEY'),
         'base_url' => env('OPENALEX_BASE_URL', 'https://api.openalex.org'),
         'timeout' => (int) env('OPENALEX_TIMEOUT', 8),
-        'max_results' => (int) env('OPENALEX_MAX_RESULTS', 10),
+        'max_results' => (int) env('OPENALEX_MAX_RESULTS', 25),
         'cache_hours' => (int) env('ACADEMIC_SEARCH_CACHE_HOURS', 24),
     ],
 

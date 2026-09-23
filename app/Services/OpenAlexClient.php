@@ -51,7 +51,9 @@ class OpenAlexClient
 
         $parameters = [
             'search' => $query,
-            'per-page' => min(25, max(1, (int) config('services.openalex.max_results', 10))),
+            // Four queries at 25 results each provide at most 100 candidates
+            // for one assessment, well within OpenAlex's 100-result page limit.
+            'per_page' => min(25, max(1, (int) config('services.openalex.max_results', 25))),
             'select' => 'id,title,authorships,publication_year,primary_location,doi,abstract_inverted_index,type,is_retracted',
         ];
         $apiKey = config('services.openalex.api_key');

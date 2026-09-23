@@ -4,15 +4,20 @@ namespace App\Services;
 
 class AssessmentResearchRetriever
 {
+    private const TOP_ONLINE_SOURCES = 10;
+
+    private const MAX_ONLINE_SOURCES = 100;
+
     public function __construct(
         private readonly OpenAlexClient $openAlex,
         private readonly LocalManuscriptRetriever $localManuscripts,
         private readonly ResearchResultRanker $ranker,
+        private readonly AcademicResearchReranker $academicReranker,
     ) {}
 
     /**
      * @param  array<string, mixed>  $proposal
-     * @return array{online_sources: array<int, array<string, mixed>>, local_sources: array<int, array<string, mixed>>, metadata: array<string, mixed>}
+     * @return array{online_sources: array<int, array<string, mixed>>, online_other_sources: array<int, array<string, mixed>>, local_sources: array<int, array<string, mixed>>, metadata: array<string, mixed>}
      */
     public function retrieve(array $proposal): array
     {
@@ -28,12 +33,19 @@ class AssessmentResearchRetriever
         }
 
         $localResponse = $this->localManuscripts->search();
-        $prepared = $this->ranker->prepare($onlineWorks, $localResponse['sources'], $assessmentFields, 6);
+        // Retain a bounded, transparent candidate set while limiting the AI
+        // comparison to the strongest matches.
+        $prepared = $this->ranker->prepare($onlineWorks, $localResponse['sources'], $assessmentFields);
         $onlineSources = array_values(array_filter($prepared, fn (array $source): bool => $source['source_type'] === 'online_academic'));
         $localSources = array_values(array_filter($prepared, fn (array $source): bool => $source['source_type'] === 'local_manuscript'));
+        $semanticRanking = $onlineSources === []
+            ? ['sources' => [], 'warning' => null]
+            : $this->academicReranker->rerank($onlineSources, $assessmentFields);
+        $onlineSources = $semanticRanking['sources'];
 
         return [
-            'online_sources' => array_slice($onlineSources, 0, 3),
+            'online_sources' => array_slice($onlineSources, 0, self::TOP_ONLINE_SOURCES),
+            'online_other_sources' => array_slice($onlineSources, self::TOP_ONLINE_SOURCES, self::MAX_ONLINE_SOURCES - self::TOP_ONLINE_SOURCES),
             'local_sources' => array_slice($localSources, 0, 3),
             'metadata' => [
                 'queries' => $queries,
@@ -42,6 +54,7 @@ class AssessmentResearchRetriever
                 'warnings' => array_values(array_filter([
                     ...array_merge(...array_map(fn (array $metadata): array => $metadata['warnings'] ?? [], $onlineMetadata)),
                     ...($localResponse['metadata']['warnings'] ?? []),
+                    $semanticRanking['warning'],
                 ])),
             ],
         ];

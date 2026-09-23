@@ -15,7 +15,7 @@ class AssessmentAnalyzerTest extends TestCase
     public function test_it_returns_only_the_qualitative_persistence_contract(): void
     {
         $proposal = new Proposal(['title' => 'Qualitative evidence review']);
-        $research = ['online_sources' => [], 'local_sources' => [], 'metadata' => ['warnings' => []]];
+        $research = ['online_sources' => [], 'online_other_sources' => [['source_id' => 'openalex:W2']], 'local_sources' => [], 'metadata' => ['warnings' => []]];
         $context = [
             'online_academic_sources' => [['source_id' => 'openalex:W1']],
             'local_manuscript_sources' => [],
@@ -33,6 +33,7 @@ class AssessmentAnalyzerTest extends TestCase
         $this->assertNull($payload['overall_score']);
         $this->assertSame('qualitative-rag-v1', $payload['assessment_version']);
         $this->assertSame(['openalex:W1'], array_column($payload['research_sources']['online_academic'], 'source_id'));
+        $this->assertSame(['openalex:W2'], array_column($payload['research_sources']['online_academic_other'], 'source_id'));
         $this->assertSame(['Source coverage was partial.'], $payload['retrieval_metadata']['assessment_warnings']);
         $this->assertSame('related', $payload['retrieval_metadata']['similarity_review']['online_literature']['highest_relationship']);
         $this->assertArrayNotHasKey('weight', $payload['criteria']['novelty']);
