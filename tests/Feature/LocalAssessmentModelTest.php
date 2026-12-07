@@ -29,7 +29,7 @@ class LocalAssessmentModelTest extends TestCase
         Http::assertSentCount(2);
         Http::assertSent(fn (Request $request): bool => data_get($request->data(), 'chat_template_kwargs.enable_thinking') === false
             && data_get($request->data(), 'response_format.type') === 'json_object'
-            && data_get($request->data(), 'response_format.schema.type') === 'object');
+            && ! array_key_exists('schema', data_get($request->data(), 'response_format', [])));
     }
 
     public function test_it_discards_unknown_model_source_ids_without_discarding_the_qualitative_assessment(): void

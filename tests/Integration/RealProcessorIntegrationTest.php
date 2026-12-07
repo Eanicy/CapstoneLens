@@ -29,7 +29,7 @@ class RealProcessorIntegrationTest extends TestCase
         }
     }
 
-    public function test_real_pdf_extraction_embeddings_and_cross_encoder_reranking(): void
+    public function test_real_pdf_extraction_and_lexical_reranking(): void
     {
         $this->requirePythonRuntime();
         $referencePath = $this->storeFixture('reference.pdf');
@@ -47,6 +47,8 @@ class RealProcessorIntegrationTest extends TestCase
 
         $this->assertSame(1, $analysis['papers_analyzed']);
         $this->assertArrayHasKey('score_components', $analysis);
+        $this->assertSame('lexical', data_get($analysis, 'score_components.backend.retrieval'));
+        $this->assertSame('lexical', data_get($analysis, 'score_components.backend.passage_reranker'));
         $this->assertArrayHasKey('feature_matrix', $analysis);
         $this->assertIsArray($analysis['matches']);
     }
@@ -140,7 +142,7 @@ class RealProcessorIntegrationTest extends TestCase
 
         $this->assertIsString(
             $executable,
-            'The integration suite requires SIMILARITY_PYTHON to point to Python with torch, transformers, pypdf, and python-docx installed.',
+            'The integration suite requires SIMILARITY_PYTHON to point to Python with pypdf and python-docx installed.',
         );
         $this->assertStringNotContainsString(
             'windowsapps',
@@ -159,7 +161,7 @@ class RealProcessorIntegrationTest extends TestCase
 
         $this->assertTrue(
             $process->isSuccessful(),
-            'The integration suite requires SIMILARITY_PYTHON to point to Python with torch, transformers, pypdf, and python-docx installed.',
+            'The integration suite requires SIMILARITY_PYTHON to point to Python with pypdf and python-docx installed.',
         );
     }
 }

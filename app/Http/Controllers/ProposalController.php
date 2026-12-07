@@ -84,6 +84,14 @@ class ProposalController extends Controller
             abort(404);
         }
 
+        // A stale session can reference an assessment whose proposal was
+        // removed outside the normal workflow. Treat it as no assessment so
+        // opening this page without a submission remains safe.
+        if ($assessment && ! $assessment->proposal) {
+            $request->session()->forget('assessment_id');
+            $assessment = null;
+        }
+
         if ($assessment) {
             $this->authorize('view', $assessment);
         }

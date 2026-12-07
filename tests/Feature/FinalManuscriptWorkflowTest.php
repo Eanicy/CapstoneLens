@@ -71,6 +71,7 @@ class FinalManuscriptWorkflowTest extends TestCase
                 'score' => 17,
                 'papers_analyzed' => 3,
                 'matches' => [['title' => 'Related campus study', 'score' => 17]],
+                'other_matches' => [['title' => 'Lower-ranked campus study', 'semantic_similarity' => 12]],
                 'feature_matrix' => [],
             ]);
         });
@@ -83,7 +84,9 @@ class FinalManuscriptWorkflowTest extends TestCase
         $this->get(route('repository.intake.show', $manuscript))
             ->assertOk()
             ->assertSee('Make publication decision')
-            ->assertSee('Related campus study');
+            ->assertSee('Related campus study')
+            ->assertSee('Top 10 local similarity matches')
+            ->assertSee('Lower-ranked campus study');
         $this->assertDatabaseHas('manuscript_similarity_checks', [
             'manuscript_id' => $manuscript->id,
             'performed_by_id' => $administrator->id,

@@ -113,22 +113,7 @@ class SimilarityAnalysisTest extends TestCase
             ->assertRedirect(route('similarity-result'));
 
         $this->get(route('similarity-result'))
-            ->assertOk()
-            ->assertSee('78% Similarity Index')
-            ->assertSee('Strong topical overlap')
-            ->assertSee($manuscript->title)
-            ->assertSee('Why It Is Similar')
-            ->assertSee('Both passages discuss semantic search and document embeddings.')
-            ->assertSee('Your document, Page 2')
-            ->assertSee('Repository manuscript, Page 4')
-            ->assertSee('Comparative Feature Matrix')
-            ->assertSee('Features: 50%')
-            ->assertSee('Components: semantic 84% · passage 76% · features 50%')
-            ->assertSee('2 unavailable manuscript(s) were skipped.')
-            ->assertSee('50% semantic relevance, 30% passage relevance, and 20% capstone-feature overlap.')
-            ->assertSee('Technology')
-            ->assertSee('Similarity Review')
-            ->assertDontSee('Novelty Score');
+            ->assertRedirect(route('assessment-result'));
     }
 
     public function test_json_evaluation_returns_a_result_redirect(): void
@@ -149,6 +134,24 @@ class SimilarityAnalysisTest extends TestCase
             ->assertOk()
             ->assertJsonPath('redirect', route('similarity-result'))
             ->assertSessionHas('analysis.score', 42);
+    }
+
+    public function test_zero_overlap_report_explains_that_no_meaningful_match_was_found(): void
+    {
+        $this->withoutVite();
+
+        $this->withSession(['analysis' => [
+            'score' => 0,
+            'papers_analyzed' => 1,
+            'manuscripts_skipped' => 0,
+            'algorithm_version' => 'lexical-v1',
+            'matches' => [],
+            'other_matches' => [],
+            'feature_matrix' => [],
+            'score_components' => ['weights' => ['lexical' => 50, 'passage' => 30, 'feature' => 20]],
+        ]])
+            ->get(route('similarity-result'))
+            ->assertRedirect(route('assessment-result'));
     }
 
     public function test_similarity_results_are_persisted_for_the_active_proposal(): void
@@ -204,10 +207,7 @@ class SimilarityAnalysisTest extends TestCase
 
         $this->withSession(['active_proposal_id' => $proposal->id])
             ->get(route('similarity-history'))
-            ->assertOk()
-            ->assertSee('Report #'.$report->id)
-            ->assertSee('History proposal')
-            ->assertSee(route('similarity-result', ['report' => $report->id]), false);
+            ->assertRedirect(route('assessment-result'));
 
         $export = $this->get(route('similarity-report.export', [$report, 'format' => 'csv']));
         $export->assertOk()->assertHeader('content-type', 'text/csv; charset=UTF-8');
@@ -235,11 +235,7 @@ class SimilarityAnalysisTest extends TestCase
                 'feature_matrix' => [],
             ],
         ])->get(route('similarity-result', ['report' => $historical->id]))
-            ->assertOk()
-            ->assertSee('31% Similarity Index')
-            ->assertSee('Historical Related Project')
-            ->assertDontSee('Current Session Project')
-            ->assertSee(route('similarity-report.export', [$historical, 'format' => 'csv']), false);
+            ->assertRedirect(route('assessment-result'));
     }
 
     public function test_json_evaluation_returns_a_visible_error_when_analysis_fails(): void

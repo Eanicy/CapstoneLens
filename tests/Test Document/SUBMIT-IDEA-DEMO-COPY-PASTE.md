@@ -69,7 +69,7 @@ Build a controlled multi-source document corpus and a labeled set of policy ques
 ### Name
 
 ```text
-Nadia Chen
+Nadia Test
 ```
 
 ### Role
@@ -91,7 +91,7 @@ Select **Add another member**, then paste these values.
 ### Name
 
 ```text
-Julian Park
+Julian Test
 ```
 
 ### Role

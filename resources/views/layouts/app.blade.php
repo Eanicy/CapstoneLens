@@ -15,7 +15,6 @@
                 ['label' => 'Dashboard', 'icon' => 'dashboard', 'route' => 'dashboard'],
                 ['label' => 'Submit Idea', 'icon' => 'description', 'route' => 'submit-idea'],
                 ['label' => 'AI Assessment', 'icon' => 'psychology', 'route' => 'assessment-result'],
-                ['label' => 'Similarity Result', 'icon' => 'plagiarism', 'route' => 'similarity-result'],
                 ['label' => 'Manuscript Repository', 'icon' => 'article', 'route' => 'repository.index'],
                 ['label' => 'Profile', 'icon' => 'person', 'route' => 'profile'],
             ];

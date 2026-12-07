@@ -36,8 +36,10 @@ Route::middleware(['auth', 'active'])->group(function (): void {
 });
 
 Route::middleware(['auth', 'active'])->group(function (): void {
-    Route::get('/similarity-result', [SimilarityController::class, 'result'])->name('similarity-result');
-    Route::get('/similarity-history', [SimilarityController::class, 'history'])->name('similarity-history');
+    // Legacy similarity reports and implementation remain in storage/code, but
+    // the standalone student page has been retired in favour of the assessment.
+    Route::redirect('/similarity-result', '/assessment-result')->name('similarity-result');
+    Route::redirect('/similarity-history', '/assessment-result')->name('similarity-history');
     Route::get('/similarity-reports/{report}/export', [SimilarityController::class, 'export'])->name('similarity-report.export');
     Route::post('/similarity/upload', [SimilarityController::class, 'upload'])->name('similarity.upload');
     Route::post('/similarity/analyze', [SimilarityController::class, 'analyze'])->name('similarity.analyze');

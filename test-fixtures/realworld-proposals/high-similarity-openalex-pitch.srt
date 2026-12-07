@@ -1,0 +1,29 @@
+1
+00:00:00,000 --> 00:00:06,000
+OpenAlex Retrieval Test Proposal
+Deep Learning for Medical Image Classification
+
+2
+00:00:06,000 --> 00:00:13,000
+This test uses broad, well-published research language:
+deep learning, CNNs, and medical image classification.
+
+3
+00:00:13,000 --> 00:00:21,000
+Technologies: Python, TensorFlow, PyTorch,
+convolutional neural networks, and transfer learning.
+
+4
+00:00:21,000 --> 00:00:30,000
+Method: prepare a public de-identified dataset;
+train baseline CNN and transfer-learning models.
+
+5
+00:00:30,000 --> 00:00:39,000
+Evaluate accuracy, precision, recall, F1 score,
+sensitivity, specificity, AUC, and confusion matrices.
+
+6
+00:00:39,000 --> 00:00:52,000
+The goal is testing OpenAlex retrieval volume and ranking.
+This is not an originality claim or student submission.

@@ -1,4 +1,6 @@
 *.log
+__pycache__/
+*.py[cod]
 .DS_Store
 .env
 .env.backup
@@ -24,6 +26,8 @@ backups/
 /public/storage
 /storage/*.key
 /storage/pail
+/storage/app/retrieval-training/
+/storage/app/retrieval-models/
 /vendor
 _ide_helper.php
 Homestead.json

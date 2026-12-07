@@ -12,16 +12,72 @@ The new assessment is qualitative only. It reports an overall recommendation and
 
 ## Research evidence
 
-Each assessment retrieves a small, bounded evidence set from two independent collections:
+Each assessment retrieves and ranks evidence from two independent collections:
 
-- OpenAlex online academic works, using only concise technical/research query terms derived from proposal fields.
-- Published CapstoneLens manuscripts (`workflow_status = published`) only.
+- OpenAlex online academic works, using only concise technical/research query terms derived from proposal fields. Up to 100 unique candidates are retained, ranked with model-free lexical relevance, and lexically reranked within the strongest 50. The top 10 are supplied to the AI assessment and the remaining lower-ranked candidates (up to 90) are saved for the expandable **Other retrieved online papers** section.
+- Published CapstoneLens manuscripts (`workflow_status = published`) only. Every eligible record is lexically ranked before the top-100 bound; the top 10 go to the AI assessment and up to 90 lower-ranked candidates are saved for the expandable **Other local manuscripts** section.
 
 Online and local comparisons are shown separately. Every source comparison identifies shared elements, meaningful differences, and the implication for novelty. A missing or unavailable provider produces a clearly labelled partial assessment; absence of search results is never treated as proof of novelty.
 
+### Refreshing the Computer Science manuscript corpus
+
+Use `scripts/fetch_arxiv_cs.py` to fetch recent ArXiv papers into the existing corpus folder before importing them. The downloader checks the source folder and the configured SQLite database for duplicate canonical ArXiv IDs and SHA-256 checksums, and only accepts papers whose primary and all cross-listed categories begin with `cs.`. It writes `arxiv_metadata.json` alongside the PDFs. The importer uses those verified titles, authors, abstracts, publication years, and categories, while retaining backward-compatible handling for older PDFs without metadata.
+
+```powershell
+D:\CapstoneLens\tools\python\python.exe scripts\fetch_arxiv_cs.py `
+  --target D:\CapstoneLens\computer_science_pdfs-20260909T072857Z-1-001\computer_science_pdfs `
+  --database database\database.sqlite `
+  --limit 50 `
+  --after 2026-09-01
+
+php artisan manuscripts:import D:\CapstoneLens\computer_science_pdfs-20260909T072857Z-1-001\computer_science_pdfs
+```
+
+The downloader observes ArXiv request spacing and validates each PDF before saving. ArXiv network access is required. Imported rows are immediately `published` under the current corpus importer and become eligible for local RAG retrieval.
+
 The new proposal path does not call `SimilarityAnalyzer`, `scripts/similarity.py`, staged similarity uploads, `SimilarityReport` records, scores, or feature matrices. The legacy similarity-report routes remain available for historical compatibility and final-manuscript workflow where authorized.
 
+Final-manuscript intake uses the local similarity engine against the published repository. It retains up to 100 ranked local candidates: the top 10 receive detailed passage reranking, while the next 90 appear in an expandable **Other local manuscripts** section with their semantic ranking.
+
 ## Local AI runtime
+
+### Proposal-aware extractive evidence
+
+After source reranking, lexical overlap scores full-abstract sentences against
+individual proposal fields. A deterministic selector favors field coverage,
+penalizes redundant wording, and keeps recognizable antecedents and adjacent
+qualifications together. It retains exact sentences in source order. This is a
+RECOMP-inspired baseline, not a trained RECOMP compressor; it does not establish
+novelty or detect contradictions by itself.
+
+`ASSESSMENT_COMPRESSION_ENABLED=true` enables selection for the top ten sources
+in each collection; the model can receive up to ten online and ten local sources.
+Set it to `false` to restore prefix excerpts. Lexical reranking must also be
+enabled. No extra model or model download is introduced by compression.
+
+`ASSESSMENT_COMPRESSION_MAX_BYTES=600` bounds each selected excerpt (clamped to
+64–600 UTF-8 bytes). Bytes provide a conservative evidence-token allowance for
+the default byte-level tokenizer while maintaining the prior excerpt envelope.
+This is **not** exact token counting or a whole-prompt context-window guarantee:
+proposal fields, pitch, instructions, metadata and output also consume context.
+Full-context token budgeting remains separate work.
+
+Full available abstracts are retained as `abstract_text` during retrieval, while
+`abstract_excerpt` remains the browsing/ranking prefix. Source ranking is unchanged
+so compression can be evaluated independently. Persisted top-source evidence
+includes selection status, original Unicode code-point spans, byte counts and
+batch compression time. Audit spans are removed from the generation prompt to
+avoid duplicating the evidence. Missing abstracts, failed selection, or oversized
+sentence bundles fall back to existing excerpts; no sources are dropped.
+
+Selection operates on abstracts, not complete PDFs. Sentence boundaries and
+context-preservation rules are heuristic, and missing details must not be treated
+as evidence that a paper lacks a feature. Compare citation grounding, preservation
+of similarities/differences, latency and memory with compression enabled/disabled
+before drawing quality or performance conclusions.
+
+Run selector checks with `python -m unittest discover -s tests/python -v` and
+integration-contract checks with `php artisan test --filter=AssessmentEvidenceCompression`.
 
 The assessment default is `Qwen/Qwen3-1.7B` served as a 4-bit GGUF model by a persistent, localhost OpenAI-compatible `llama.cpp` server. The web request never loads full-precision Transformers weights. CPU operation is supported; GPU offloading is optional.
 
@@ -29,7 +85,7 @@ Recommended demonstration-laptop limits (Ryzen 5 3500U / 8 GB RAM):
 
 - 8,192-token application context
 - 800-token maximum output
-- At most three online and three local sources
+- Up to ten online and ten local sources in the assessment context
 - One local assessment generation at a time
 - Sequential pitch processing, retrieval, and generation
 
@@ -80,16 +136,21 @@ ASSESSMENT_LLM_GGUF_MODEL=Qwen3-1.7B-Q4_K_M.gguf
 ASSESSMENT_LLM_CONTEXT_TOKENS=8192
 ASSESSMENT_LLM_MAX_OUTPUT_TOKENS=800
 ASSESSMENT_LLM_TEMPERATURE=0
+ASSESSMENT_RESEARCH_RERANKER_ENABLED=true
+ASSESSMENT_RESEARCH_RERANK_LIMIT=50
+ASSESSMENT_RESEARCH_RERANK_TIMEOUT=120
 
 ACADEMIC_SEARCH_ENABLED=true
 OPENALEX_API_KEY=
 OPENALEX_BASE_URL=https://api.openalex.org
 OPENALEX_TIMEOUT=8
-OPENALEX_MAX_RESULTS=10
+OPENALEX_MAX_RESULTS=25
 ACADEMIC_SEARCH_CACHE_HOURS=24
 ```
 
-OpenAlex supports keyless development use. Supply `OPENALEX_API_KEY` only when deployment usage needs its applicable allowance; never commit the key. When OpenAlex is unavailable or rate-limited, assessment continues with local evidence where possible. If both evidence sources are unavailable, novelty is marked as insufficient evidence while other criteria may still use submitted proposal/pitch information.
+OpenAlex supports keyless development use. Supply `OPENALEX_API_KEY` only when deployment usage needs its applicable allowance; never commit the key. The application makes up to four focused searches and requests 25 results per search, producing at most 100 candidates before deduplication and ranking. When OpenAlex is unavailable or rate-limited, assessment continues with local evidence where possible. If both evidence sources are unavailable, novelty is marked as insufficient evidence while other criteria may still use submitted proposal/pitch information.
+
+For an end-to-end retrieval fixture that intentionally uses broad, well-published terms, see [the high-similarity OpenAlex test proposal](docs/HIGH-SIMILARITY-OPENALEX-PROPOSAL.md). It is a testing aid, not a student-submission template.
 
 ## Roles and repository workflow
 
@@ -105,7 +166,9 @@ Only accepted/published manuscripts are searchable as new assessment evidence. T
 powershell -NoProfile -ExecutionPolicy Bypass -File .\serve-local.ps1
 ```
 
-The supplied launcher starts the app at [http://127.0.0.1:8080](http://127.0.0.1:8080). Before real assessments, start the configured local inference server and manually verify an end-to-end pitch, retrieval, and assessment run on the target laptop.
+The supplied launcher starts the app at [http://127.0.0.1:8080](http://127.0.0.1:8080), starts the configured local `llama-server` when one is not already available on port 8081, and waits until its `/v1/models` endpoint is ready. When the launcher exits, it stops only the model-server process it started.
+
+By default it looks for `D:\CapstoneLens\models\Qwen3-1.7B-Q4_K_M.gguf` and a `llama-server.exe` installed on `PATH` or through WinGet. Set `ASSESSMENT_LLM_GGUF_PATH` and `LLAMA_SERVER_PATH` to override those paths. Use `-SkipLlm` only when deliberately running without local qualitative comparisons or when managing the server separately.
 
 ## Verification
 

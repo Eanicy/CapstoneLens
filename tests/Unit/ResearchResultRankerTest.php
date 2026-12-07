@@ -36,4 +36,34 @@ class ResearchResultRankerTest extends TestCase
         $this->assertContains($sources[0]['similarity_level'], ['closely_related', 'related', 'loosely_related']);
         $this->assertArrayNotHasKey('_rank', $sources[0]);
     }
+
+    public function test_it_keeps_an_open_access_pdf_link_without_fetching_the_file(): void
+    {
+        $sources = (new ResearchResultRanker)->prepare(
+            [[
+                'id' => 'https://openalex.org/W124',
+                'title' => 'Open access evidence',
+                'best_oa_location' => ['pdf_url' => 'https://example.test/study.pdf'],
+            ]],
+            [],
+            ['title' => 'Open access evidence'],
+        );
+
+        $this->assertSame('https://example.test/study.pdf', $sources[0]['reader_url']);
+    }
+
+    public function test_it_omits_candidates_without_a_lexical_overlap(): void
+    {
+        $sources = (new ResearchResultRanker)->prepare(
+            [[
+                'id' => 'https://openalex.org/W125',
+                'title' => 'Agriculture sensor study',
+                'abstract_inverted_index' => ['Soil' => [0], 'sensors' => [1], 'crops' => [2]],
+            ]],
+            [],
+            ['title' => 'Quasar lattice campus wayfinding'],
+        );
+
+        $this->assertSame([], $sources);
+    }
 }

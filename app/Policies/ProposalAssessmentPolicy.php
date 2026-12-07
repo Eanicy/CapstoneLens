@@ -9,8 +9,10 @@ class ProposalAssessmentPolicy
 {
     public function view(User $user, ProposalAssessment $assessment): bool
     {
+        $proposal = $assessment->proposal;
+
         return $user->hasPermission('user.manage')
-            || $assessment->proposal->owner_id === $user->id
-            || $assessment->proposal->reviewAssignments()->where('reviewer_id', $user->id)->exists();
+            || ($proposal && ($proposal->owner_id === $user->id
+                || $proposal->reviewAssignments()->where('reviewer_id', $user->id)->exists()));
     }
 }

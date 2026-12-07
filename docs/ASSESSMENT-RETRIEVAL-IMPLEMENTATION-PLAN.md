@@ -1,5 +1,10 @@
 # Assessment and Literature-Similarity RAG Implementation Plan
 
+> Historical implementation plan. The active retrieval contract is the
+> [lexical-first no-pretrained retrieval plan](LEXICAL-FIRST-NO-PRETRAINED-RETRIEVAL-PLAN.md).
+> References below to earlier embedding dependencies describe the replaced
+> design and must not be used to configure the production route.
+
 ## 1. Objective
 
 Update the Submit Idea and AI assessment workflow so that:

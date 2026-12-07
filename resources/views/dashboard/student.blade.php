@@ -29,7 +29,6 @@
                         <div class="row-actions">
                             <span class="badge">{{ str_replace('_', ' ', ucfirst($proposal->status)) }}</span>
                             @if ($proposal->latestAssessment)<a class="button button-outline" href="{{ route('assessment-result', ['assessment' => $proposal->latestAssessment->id]) }}">Assessment</a>@endif
-                            @if ($proposal->latestSimilarityReport)<a class="button button-outline" href="{{ route('similarity-result', ['report' => $proposal->latestSimilarityReport->id]) }}">Similarity</a>@endif
                         </div>
                     </article>
                 @empty

@@ -10,14 +10,13 @@ class SimilarityAnalyzer
 {
     /**
      * @param  array<string, mixed>  $proposal
-     * @return array{score: int, matches: array<int, array<string, mixed>>, papers_analyzed: int, manuscripts_skipped: int, algorithm_version: string, score_components: array<string, mixed>}
+     * @return array{score: int, matches: array<int, array<string, mixed>>, other_matches: array<int, array<string, mixed>>, papers_analyzed: int, manuscripts_skipped: int, algorithm_version: string, score_components: array<string, mixed>}
      */
-    public function analyze(string $documentPath, array $proposal = []): array
+    public function analyze(string $documentPath, array $proposal = [], ?string $backend = null): array
     {
         $input = json_encode([
             'document_path' => $documentPath,
             'proposal' => $proposal,
-            'cache_path' => storage_path('app/private/similarity/corpus-cache.json'),
             'manuscripts' => Manuscript::query()
                 ->where('workflow_status', Manuscript::STATUS_PUBLISHED)
                 ->get(['id', 'slug', 'title', 'authors', 'abstract', 'file_path', 'checksum'])
@@ -43,11 +42,19 @@ class SimilarityAnalyzer
         if (is_string($pythonPath) && $pythonPath !== '') {
             $environment['PYTHONPATH'] = $pythonPath;
         }
-        $environment['SIMILARITY_RERANKER'] = config('services.similarity.reranker');
-        $environment['SIMILARITY_ALGORITHM_VERSION'] = config('services.similarity.algorithm_version');
-        $environment['SIMILARITY_SEMANTIC_WEIGHT'] = (string) config('services.similarity.semantic_weight');
-        $environment['SIMILARITY_PASSAGE_WEIGHT'] = (string) config('services.similarity.passage_weight');
-        $environment['SIMILARITY_FEATURE_WEIGHT'] = (string) config('services.similarity.feature_weight');
+        $selectedBackend = $backend ?? (string) config('services.similarity.default_backend', 'minilm');
+        if (! in_array($selectedBackend, ['cnn', 'minilm'], true)) {
+            throw new RuntimeException('Select either the from-scratch CNN or MiniLM similarity model.');
+        }
+        if ($selectedBackend === 'cnn' && ! config('services.similarity.cnn_experimental_enabled', true)) {
+            throw new RuntimeException('The from-scratch CNN similarity backend is experimental and not enabled.');
+        }
+        $environment['SIMILARITY_ALGORITHM_VERSION'] = $selectedBackend === 'cnn'
+            ? config('services.similarity.cnn_algorithm_version', 'scratch-cnn-v1')
+            : config('services.similarity.minilm_algorithm_version', 'minilm-v1');
+        $environment['SIMILARITY_BACKEND'] = $selectedBackend;
+        $environment['SIMILARITY_CNN_CHECKPOINT'] = (string) config('services.similarity.cnn_checkpoint', '');
+        $environment['SIMILARITY_MINILM_MODEL'] = (string) config('services.similarity.minilm_model', 'sentence-transformers/all-MiniLM-L6-v2');
 
         $result = Process::path(base_path())
             ->timeout((int) config('services.similarity.timeout', 600))
