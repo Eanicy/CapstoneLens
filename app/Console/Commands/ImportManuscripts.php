@@ -27,6 +27,14 @@ class ImportManuscripts extends Command
 
         $imported = 0;
         $skipped = 0;
+        $skippedCategory = 0;
+        $arxivIds = Manuscript::query()->whereNotNull('arxiv_id')->pluck('arxiv_id')
+            ->map(fn (string $id): string => $this->canonicalArxivId($id))->flip()->all();
+        $checksums = Manuscript::query()->pluck('checksum')->flip()->all();
+        $metadataPath = rtrim($path, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'arxiv_metadata.json';
+        $metadata = is_file($metadataPath) ? json_decode((string) File::get($metadataPath), true) : [];
+        $metadata = is_array($metadata) ? $metadata : [];
+        $seenFiles = [];
 
         foreach (File::files($path) as $file) {
             if (Str::lower($file->getExtension()) !== 'pdf') {
@@ -48,19 +56,40 @@ class ImportManuscripts extends Command
             }
 
             $filename = $file->getFilename();
+            $arxivId = $this->arxivIdFromFile($file);
+            $canonicalId = $this->canonicalArxivId($arxivId);
+
+            if (isset($seenFiles[$canonicalId]) || isset($arxivIds[$canonicalId]) || isset($checksums[$checksum])) {
+                $skipped++;
+
+                continue;
+            }
+
+            $seenFiles[$canonicalId] = true;
+            $paper = $metadata[$canonicalId] ?? null;
+            if (is_array($paper) && ! $this->isComputerScienceOnly($paper)) {
+                $skippedCategory++;
+
+                continue;
+            }
+
             $destination = 'manuscripts/'.$filename;
 
             Storage::disk('local')->makeDirectory('manuscripts');
             File::copy($file->getPathname(), Storage::disk('local')->path($destination));
 
             Manuscript::create([
-                'title' => $this->titleFromFile($file),
+                'title' => is_string($paper['title'] ?? null) && trim($paper['title']) !== ''
+                    ? trim($paper['title']) : $this->titleFromFile($file),
                 'slug' => $this->uniqueSlug($file),
-                'arxiv_id' => $this->arxivIdFromFile($file),
-                'authors' => 'Imported Research Corpus',
-                'published_year' => $this->publishedYearFromFile($file),
-                'abstract' => 'Imported PDF awaiting metadata enrichment.',
-                'keywords' => ['Computer Science', 'Imported PDF'],
+                'arxiv_id' => $arxivId,
+                'authors' => is_array($paper['authors'] ?? null) && $paper['authors'] !== []
+                    ? implode(', ', $paper['authors']) : 'Imported Research Corpus',
+                'published_year' => (int) ($paper['published_year'] ?? $this->publishedYearFromFile($file)),
+                'abstract' => is_string($paper['abstract'] ?? null) && trim($paper['abstract']) !== ''
+                    ? trim($paper['abstract']) : 'Imported PDF awaiting metadata enrichment.',
+                'keywords' => is_array($paper['categories'] ?? null) && $paper['categories'] !== []
+                    ? array_values($paper['categories']) : ['Computer Science', 'Imported PDF'],
                 'source_filename' => $filename,
                 'file_path' => $destination,
                 'checksum' => $checksum,
@@ -69,9 +98,11 @@ class ImportManuscripts extends Command
             ]);
 
             $imported++;
+            $arxivIds[$canonicalId] = true;
+            $checksums[$checksum] = true;
         }
 
-        $this->info("Imported {$imported} manuscript(s); skipped {$skipped} duplicate(s).");
+        $this->info("Imported {$imported} manuscript(s); skipped {$skipped} duplicate(s) and {$skippedCategory} non-CS paper(s).");
 
         return self::SUCCESS;
     }
@@ -79,6 +110,22 @@ class ImportManuscripts extends Command
     private function arxivIdFromFile(SplFileInfo $file): string
     {
         return pathinfo($file->getFilename(), PATHINFO_FILENAME);
+    }
+
+    private function canonicalArxivId(string $id): string
+    {
+        return preg_replace('/v\d+$/i', '', trim($id)) ?? trim($id);
+    }
+
+    /** @param array<string, mixed> $paper */
+    private function isComputerScienceOnly(array $paper): bool
+    {
+        $primary = $paper['primary_category'] ?? null;
+        $categories = $paper['categories'] ?? null;
+
+        return is_string($primary) && str_starts_with($primary, 'cs.')
+            && is_array($categories) && $categories !== []
+            && collect($categories)->every(fn ($category): bool => is_string($category) && str_starts_with($category, 'cs.'));
     }
 
     private function titleFromFile(SplFileInfo $file): string

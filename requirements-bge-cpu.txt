@@ -1,0 +1,7 @@
+# Direct runtime dependencies for the CPU BGE experiment.  The project-local
+# .venv-bge-cpu intentionally uses the supplied CPU PyTorch build.
+torch==2.11.0
+transformers==5.8.0
+huggingface-hub==1.30.0
+tokenizers==0.22.2
+safetensors==0.8.0

@@ -11,7 +11,7 @@ class AssessmentContextBuilder
     private const MAX_PITCH_CHARS = 4000;
 
     /**
-     * @param  array{online_sources?: array<int, array<string, mixed>>, online_other_sources?: array<int, array<string, mixed>>, local_sources?: array<int, array<string, mixed>>, metadata?: array<string, mixed>}  $research
+     * @param  array{online_sources?: array<int, array<string, mixed>>, online_other_sources?: array<int, array<string, mixed>>, local_sources?: array<int, array<string, mixed>>, local_other_sources?: array<int, array<string, mixed>>, metadata?: array<string, mixed>}  $research
      * @return array<string, mixed>
      */
     public function build(Proposal $proposal, array $research): array
@@ -33,7 +33,7 @@ class AssessmentContextBuilder
                 'warning' => filled($pitchText) ? null : 'Pitch transcription was unavailable; do not infer pitch-only claims.',
             ],
             'online_academic_sources' => $this->sources($research['online_sources'] ?? [], 10),
-            'local_manuscript_sources' => $this->sources($research['local_sources'] ?? [], 3),
+            'local_manuscript_sources' => $this->sources($research['local_sources'] ?? [], 10),
             'retrieval_metadata' => $research['metadata'] ?? [],
         ];
     }
@@ -66,7 +66,9 @@ class AssessmentContextBuilder
             'venue' => $this->text($source['venue'] ?? null, 255),
             'doi' => $source['doi'] ?? null,
             'url' => $source['url'] ?? null,
-            'evidence_excerpt' => $this->text($source['abstract_excerpt'] ?? null, 600),
+            'reader_url' => $source['reader_url'] ?? null,
+            'evidence_excerpt' => $this->evidence($source),
+            'evidence_compression' => $this->selection($source),
             'matched_proposal_fields' => array_values($source['matched_proposal_fields'] ?? []),
             'shared_concepts' => array_values($source['shared_concepts'] ?? []),
         ])->values()->all();
@@ -77,5 +79,24 @@ class AssessmentContextBuilder
         $normalized = preg_replace('/\s+/', ' ', trim((string) $value)) ?: '';
 
         return mb_strimwidth($normalized, 0, $limit, '…');
+    }
+
+    private function evidence(array $source): string
+    {
+        $selection = $this->selection($source);
+        if ($selection['status'] === 'selected') {
+            return $selection['excerpt'];
+        }
+
+        return $this->text($source['abstract_excerpt'] ?? null, 600);
+    }
+
+    private function selection(array $source): array
+    {
+        if (! config('services.assessment.compression_enabled', true)) {
+            return ['status' => 'disabled'];
+        }
+
+        return (new AssessmentEvidenceCompressor)->validate($source, $source['evidence_compression'] ?? null);
     }
 }

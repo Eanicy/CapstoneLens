@@ -155,17 +155,18 @@ class FinalManuscriptController extends Controller
     {
         $this->authorize('finalize', Manuscript::class);
         abort_unless($manuscript->workflow_status === Manuscript::STATUS_SIMILARITY_REVIEW, 422);
+        $validated = $request->validate(['model' => ['nullable', 'in:cnn,minilm']]);
 
         set_time_limit((int) config('services.similarity.request_timeout', 600));
 
         try {
-            $analysis = $storage->withLocalPath($manuscript->disk, $manuscript->file_path, function (string $path) use ($analyzer, $manuscript): array {
+            $analysis = $storage->withLocalPath($manuscript->disk, $manuscript->file_path, function (string $path) use ($analyzer, $manuscript, $validated): array {
                 return $analyzer->analyze($path, [
                     'title' => $manuscript->title,
                     'authors' => $manuscript->authors,
                     'abstract' => $manuscript->abstract,
                     'keywords' => implode(', ', $manuscript->keywords ?? []),
-                ]);
+                ], $validated['model'] ?? null);
             });
         } catch (Throwable $exception) {
             report($exception);

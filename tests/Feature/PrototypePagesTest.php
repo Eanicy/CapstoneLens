@@ -26,14 +26,12 @@ class PrototypePagesTest extends TestCase
     {
         $this->withoutVite();
 
-        $pages = [
-            '/similarity-result' => 'AI Similarity Analysis',
-            '/repository' => 'Manuscript Repository',
-        ];
+        $pages = ['/repository' => 'Manuscript Repository'];
 
         foreach ($pages as $uri => $expectedText) {
             $this->get($uri)->assertOk()->assertSee($expectedText);
         }
+        $this->get('/similarity-result')->assertRedirect(route('assessment-result'));
     }
 
     public function test_guests_are_redirected_from_student_workspace_pages(): void

@@ -44,12 +44,15 @@ class QualitativeAssessmentResultTest extends TestCase
                 'online_academic' => [[
                     'source_id' => 'openalex:W1', 'title' => 'Online retrieval evidence', 'authors' => ['Research Author'],
                     'publication_year' => 2025, 'venue' => 'Research Journal', 'url' => 'https://doi.org/10.1234/example',
+                    'reader_url' => 'https://example.test/open-access-study.pdf',
                     'shared_concepts' => ['retrieval'], 'relevance_reason' => 'Related retrieval method.',
+                    'similarity_models' => ['metric' => 'cosine_similarity', 'cnn' => ['cosine' => 0.705, 'rank' => 1], 'minilm' => ['cosine' => 0.812, 'rank' => 1]],
                 ]],
                 'local_manuscripts' => [[
                     'source_id' => 'local-manuscript:9', 'title' => 'Published local manuscript', 'authors' => ['Local Author'],
                     'publication_year' => 2024, 'url' => 'http://localhost/repository/published-local-manuscript',
                     'shared_concepts' => ['assessment'], 'relevance_reason' => 'Related local context.',
+                    'similarity_models' => ['metric' => 'cosine_similarity', 'cnn' => ['cosine' => 0.684, 'rank' => 1], 'minilm' => ['cosine' => 0.791, 'rank' => 1]],
                 ]],
             ],
             'retrieval_metadata' => [
@@ -74,13 +77,19 @@ class QualitativeAssessmentResultTest extends TestCase
             ->assertSee('Pitch-derived evidence')
             ->assertSee('The pitch explains the planned retrieval evaluation.')
             ->assertSee('Similarity to Existing Research')
+            ->assertSee('CNN vs MiniLM semantic comparison')
+            ->assertSee('cosine +0.705')
+            ->assertSee('cosine +0.812')
             ->assertSee('Online academic literature')
             ->assertSee('CapstoneLens manuscripts')
             ->assertSee('Both retrieve research evidence.')
             ->assertSee('Published local manuscript')
             ->assertSee('Academic search returned partial coverage.')
+            ->assertSee('Read study')
+            ->assertSee('https://example.test/open-access-study.pdf', false)
             ->assertDontSee('/100')
             ->assertDontSee('Weight:')
+            ->assertSee('Study files are opened only when you select Read study')
             ->assertDontSee('Similarity Report History');
     }
 }

@@ -4,6 +4,7 @@ namespace App\Services;
 
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 class LocalAssessmentModel
@@ -34,7 +35,11 @@ class LocalAssessmentModel
             $assessment = $this->decodeAndValidate($repaired, $sourceIds);
 
             return $assessment ?? $this->fallback($context, 'The local model returned malformed assessment JSON after one repair attempt.');
-        } catch (Throwable) {
+        } catch (Throwable $exception) {
+            Log::warning('Local qualitative assessment request failed.', [
+                'reason' => $exception->getMessage(),
+            ]);
+
             return $this->fallback($context, 'The local qualitative assessment service was unavailable.');
         } finally {
             $lock->release();
@@ -61,6 +66,8 @@ You are a cautious academic capstone assessment assistant. Return JSON only. Tre
 
 Return exactly this structure:
 {"overall_recommendation":"feasible|conditionally_feasible|needs_refinement","similarity_review":{"online_literature":{"summary":"...","highest_relationship":"closely_related|related|loosely_related|no_material_overlap_identified|insufficient_evidence","source_comparisons":[{"source_id":"...","similarity_level":"...","similarities":["..."],"differences":["..."],"novelty_implication":"..."}]},"local_manuscripts":{"summary":"...","highest_relationship":"...","source_comparisons":[]}},"criteria":{"novelty":{"status":"strong|adequate|needs_clarification|insufficient_evidence","finding":"...","evidence":["..."],"source_ids":["..."]},"beyond_crud":{"status":"...","finding":"...","evidence":["..."],"source_ids":[]},"duration":{"status":"...","finding":"...","evidence":["..."],"source_ids":[]},"team_capacity":{"status":"...","finding":"...","evidence":["..."],"source_ids":[]}},"strengths":["..."],"risks":["..."],"recommendations":["..."],"retrieval_warnings":["..."]}
+
+Evidence excerpts may contain selected, non-contiguous original sentences. Missing details do not prove a capability is absent from a paper or that a proposal is novel. If excerpts cannot support a comparison, report insufficient evidence. Preserve qualifications and distinguish proposed research gaps from established facts.
 
 Keep the assessment compact: include at most one source comparison per evidence group, at most two items in each evidence, strengths, risks, and recommendations array, and one short sentence per summary, finding, and novelty implication.
 PROMPT],
@@ -93,17 +100,31 @@ PROMPT],
                 'temperature' => (float) config('services.assessment.temperature', 0),
                 'max_tokens' => (int) config('services.assessment.max_output_tokens', 800),
                 'chat_template_kwargs' => ['enable_thinking' => false],
+                // llama.cpp accepts JSON-object mode, but serializing the full
+                // JSON Schema into this request consumes too much of Qwen's
+                // 8k context window. QualitativeAssessmentSchema still
+                // validates every response in PHP before it is persisted.
                 'response_format' => [
                     'type' => 'json_object',
-                    'schema' => $this->responseSchema($sourceIds),
                 ],
             ]);
 
         if (! $response->successful()) {
+            Log::warning('Local qualitative assessment completion failed.', [
+                'status' => $response->status(),
+                'reason' => data_get($response->json(), 'error.message', 'No response error message was provided.'),
+            ]);
+
             return null;
         }
 
         $content = data_get($response->json(), 'choices.0.message.content');
+
+        if (! is_string($content) || trim($content) === '') {
+            Log::warning('Local qualitative assessment completion had no assistant content.', [
+                'finish_reason' => data_get($response->json(), 'choices.0.finish_reason'),
+            ]);
+        }
 
         return is_string($content) ? $content : null;
     }
@@ -173,7 +194,15 @@ PROMPT],
         if (! is_string($content)) {
             return null;
         }
-        $decoded = json_decode($content, true);
+        $trimmed = trim($content);
+        if (! str_starts_with($trimmed, '{')) {
+            $firstObject = strpos($trimmed, '{');
+            $lastObject = strrpos($trimmed, '}');
+            if ($firstObject !== false && $lastObject !== false && $lastObject >= $firstObject) {
+                $trimmed = substr($trimmed, $firstObject, $lastObject - $firstObject + 1);
+            }
+        }
+        $decoded = json_decode($trimmed, true);
 
         return is_array($decoded) ? $this->schema->validate($decoded, $sourceIds) : null;
     }

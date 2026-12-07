@@ -1,33 +1,24 @@
+"""Versioned manuscript similarity analysis with lexical and opt-in CNN backends."""
+
+import collections
 import json
+import math
 import os
 import re
 import sys
-from collections import Counter
 from pathlib import Path
 
-import torch
 from docx import Document
 from pypdf import PdfReader
-from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer
 
 
-MODEL_NAME = os.environ.get("SIMILARITY_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
-RERANKER_NAME = os.environ.get("SIMILARITY_RERANKER", "cross-encoder/ms-marco-MiniLM-L-6-v2")
+ALGORITHM_VERSION = os.environ.get("SIMILARITY_ALGORITHM_VERSION", "lexical-v1")
+BACKEND = os.environ.get("SIMILARITY_BACKEND", "minilm")
+CNN_CHECKPOINT = os.environ.get("SIMILARITY_CNN_CHECKPOINT", "")
+MINILM_MODEL = os.environ.get("SIMILARITY_MINILM_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
 CHUNK_SIZE = 1200
-EVIDENCE_CACHE_VERSION = 3
-ALGORITHM_VERSION = os.environ.get("SIMILARITY_ALGORITHM_VERSION", "composite-v2")
-STOP_WORDS = {
-    "about", "across", "also", "analysis", "approach", "based", "baseline", "between", "both", "can",
-    "data", "document", "documents", "each", "effectiveness", "evaluated", "evaluation", "extends", "from",
-    "illustrates", "integrated", "into", "more", "most", "other", "over", "paper", "papers", "project",
-    "research", "result", "results", "significant", "significantly", "such", "systems", "that", "their",
-    "there", "these", "this", "through", "under", "using", "with", "within", "which", "will", "would", "your",
-}
-GENERIC_METHOD_TERMS = {
-    "algorithm", "algorithms", "artificial", "classification", "computer", "dataset", "datasets",
-    "deep", "embedding", "embeddings", "framework", "learning", "machine", "model", "models",
-    "neural", "ranking", "retrieval", "search", "semantic", "system", "systems", "transformer",
-}
+TERM_RE = re.compile(r"[^\W_]+(?:[+#]+|[./\-][^\W_]+)*", re.UNICODE)
+STOP_WORDS = {"about", "and", "are", "for", "from", "into", "our", "that", "the", "this", "using", "with", "will"}
 FEATURE_RULES = {
     "Domain": ["education", "health", "finance", "agriculture", "campus", "retail", "security", "social", "environment", "library"],
     "Technology": ["laravel", "php", "python", "javascript", "react", "tensorflow", "pytorch", "database", "api", "mobile", "web"],
@@ -37,441 +28,300 @@ FEATURE_RULES = {
 }
 
 
-def score_weights() -> dict[str, float]:
-    configured = {
-        "semantic": os.environ.get("SIMILARITY_SEMANTIC_WEIGHT", "0.50"),
-        "passage": os.environ.get("SIMILARITY_PASSAGE_WEIGHT", "0.30"),
-        "feature": os.environ.get("SIMILARITY_FEATURE_WEIGHT", "0.20"),
-    }
-    try:
-        weights = {name: max(0.0, float(value)) for name, value in configured.items()}
-    except (TypeError, ValueError):
-        weights = {"semantic": 0.50, "passage": 0.30, "feature": 0.20}
-
-    total = sum(weights.values())
-    if total <= 0:
-        return {"semantic": 0.50, "passage": 0.30, "feature": 0.20}
-
-    return {name: value / total for name, value in weights.items()}
+def clean_text(value):
+    return re.sub(r"\s+", " ", re.sub(r"(\w)-\s+(\w)", r"\1\2", str(value or ""))).strip()
 
 
-def composite_similarity(semantic: int, passage: int, feature: int, weights: dict[str, float]) -> int:
-    return round(
-        semantic * weights["semantic"]
-        + passage * weights["passage"]
-        + feature * weights["feature"]
-    )
+def terms(text):
+    return [term.casefold() for term in TERM_RE.findall(str(text or "")) if len(term) >= 2 and term.casefold() not in STOP_WORDS]
 
 
-def split_chunks(text: str, page: str) -> list[dict]:
-    text = clean_text(text)
-    if not text:
-        return []
-
-    sentences = [sentence.strip() for sentence in re.split(r"(?<=[.!?])\s+", text) if sentence.strip()]
-    if not sentences:
-        return []
-
-    chunks = []
-    current = []
-    current_length = 0
+def split_chunks(text, page):
+    sentences = [sentence.strip() for sentence in re.split(r"(?<=[.!?])\s+", clean_text(text)) if sentence.strip()]
+    chunks, current, length = [], [], 0
     for sentence in sentences:
-        if current and current_length + len(sentence) + 1 > CHUNK_SIZE:
+        if current and length + len(sentence) + 1 > CHUNK_SIZE:
             chunks.append({"page": page, "text": " ".join(current)})
-            current = [current[-1]]
-            current_length = len(current[0])
+            current, length = [current[-1]], len(current[-1])
         current.append(sentence)
-        current_length += len(sentence) + 1
-
+        length += len(sentence) + 1
     if current:
         chunks.append({"page": page, "text": " ".join(current)})
     return chunks
 
 
-def extract_page_chunks(path: str, max_characters: int = 12000, max_pdf_pages: int = 6) -> list[dict]:
+def extract_page_chunks(path, max_characters=None, max_pdf_pages=None):
     source = Path(path)
     if source.suffix.lower() == ".docx":
-        parts = []
-        characters_read = 0
-        for paragraph in Document(path).paragraphs:
-            parts.append(paragraph.text)
-            characters_read += len(paragraph.text)
-            if characters_read >= max_characters:
-                break
-        return split_chunks("\n".join(parts)[:max_characters], "Document")
-
-    reader = PdfReader(path)
-    chunks = []
-    characters_read = 0
-    for page_number, page in enumerate(reader.pages):
-        if page_number >= max_pdf_pages:
-            break
-
-        remaining = max_characters - characters_read
-        if remaining <= 0:
-            break
+        text = "\n".join(paragraph.text for paragraph in Document(path).paragraphs)
+        text = text[:max_characters] if max_characters else text
+        return split_chunks(text, "Document")
+    chunks, characters = [], 0
+    for number, page in enumerate(PdfReader(path).pages[:max_pdf_pages], 1):
+        remaining = max(0, max_characters - characters) if max_characters else None
         text = (page.extract_text() or "")[:remaining]
-        characters_read += len(text)
-        chunks.extend(split_chunks(text, f"Page {page_number + 1}"))
-
+        characters += len(text)
+        chunks.extend(split_chunks(text, f"Page {number}"))
+        if max_characters and characters >= max_characters:
+            break
     return chunks
 
 
-def extract_text(path: str, max_characters: int = 12000, max_pdf_pages: int = 6) -> str:
-    chunks = extract_page_chunks(path, max_characters, max_pdf_pages)
-    return " ".join(chunk["text"] for chunk in chunks)[:max_characters]
-
-
-def clean_text(value: str) -> str:
-    value = re.sub(r"(\w)-\s+(\w)", r"\1\2", str(value or ""))
-    return re.sub(r"\s+", " ", value).strip()
-
-
-def extract_features(text: str) -> dict[str, list[str]]:
-    lowered = clean_text(text).lower()
-    return {
-        label: [term for term in terms if term in lowered]
-        for label, terms in FEATURE_RULES.items()
-    }
-
-
-def compare_features(source: dict[str, list[str]], reference: dict[str, list[str]]) -> tuple[int, list[dict]]:
-    comparison = []
+def bm25_scores(query, documents):
+    query_terms = set(terms(query))
+    tokenized = [terms(document) for document in documents]
+    df = collections.Counter(term for document in tokenized for term in set(document))
+    average = sum(map(len, tokenized)) / max(1, len(tokenized))
     scores = []
-    for label in FEATURE_RULES:
-        source_values = source.get(label, [])
-        reference_values = reference.get(label, [])
-        overlap = bool(set(source_values).intersection(reference_values))
-        if source_values or reference_values:
-            scores.append(100 if overlap else 0)
-        comparison.append({
-            "feature": label,
-            "proposed": ", ".join(source_values) or "Not detected",
-            "related": ", ".join(reference_values) or "Not detected",
-            "overlap": overlap,
-        })
-    return (round(sum(scores) / len(scores)) if scores else 0), comparison
+    for document in tokenized:
+        frequencies, score = collections.Counter(document), 0.0
+        for term in query_terms:
+            frequency = frequencies.get(term, 0)
+            if frequency:
+                idf = math.log(1 + (len(tokenized) - df[term] + .5) / (df[term] + .5))
+                score += idf * (frequency * 2.2) / (frequency + 1.2 * (1 - .75 + .75 * len(document) / max(1.0, average)))
+        scores.append(score)
+    return scores
 
 
-def mean_pooling(model_output, attention_mask):
-    tokens = model_output.last_hidden_state
-    mask = attention_mask.unsqueeze(-1).expand(tokens.size()).float()
-    return torch.sum(tokens * mask, dim=1) / torch.clamp(mask.sum(dim=1), min=1e-9)
+def pair_score(left, right):
+    left_terms, right_terms = set(terms(left)), set(terms(right))
+    if not left_terms or not right_terms:
+        return 0.0
+    return len(left_terms & right_terms) / math.sqrt(len(left_terms) * len(right_terms))
 
 
-def encode(texts, tokenizer, model, batch_size=8):
-    texts = [text if isinstance(text, str) else str(text or "") for text in texts]
-    vectors = []
-    with torch.no_grad():
-        for start in range(0, len(texts), batch_size):
-            batch = texts[start:start + batch_size]
-            try:
-                encoded = tokenizer(batch, padding=True, truncation=True, max_length=512, return_tensors="pt")
-                batch_vectors = mean_pooling(model(**encoded), encoded["attention_mask"])
-                vectors.append(torch.nn.functional.normalize(batch_vectors, p=2, dim=1))
-            except (TypeError, ValueError):
-                # A malformed PDF text fragment must not prevent every other paper from being compared.
-                fallback_vectors = []
-                for text in batch:
-                    try:
-                        encoded = tokenizer(text, truncation=True, max_length=512, return_tensors="pt")
-                    except (TypeError, ValueError):
-                        encoded = tokenizer("No readable text.", truncation=True, max_length=512, return_tensors="pt")
-                    vector = mean_pooling(model(**encoded), encoded["attention_mask"])
-                    fallback_vectors.append(torch.nn.functional.normalize(vector, p=2, dim=1))
-                vectors.append(torch.cat(fallback_vectors))
-    return torch.cat(vectors) if vectors else torch.empty((0, 384))
+def index(raw, maximum):
+    return round(100 * raw / maximum) if maximum > 0 else 0
 
 
-def shared_concepts(source_text: str, reference_text: str) -> list[str]:
-    def terms(value: str) -> Counter:
-        tokens = re.findall(r"[a-zA-Z][a-zA-Z-]{3,}", value.lower())
-        return Counter(token for token in tokens if token not in STOP_WORDS)
-
-    source_terms = terms(source_text)
-    reference_terms = terms(reference_text)
-    common = set(source_terms).intersection(reference_terms)
-    ranked = sorted(
-        common,
-        key=lambda term: (min(source_terms[term], reference_terms[term]), len(term)),
-        reverse=True,
-    )
-    return ranked[:4]
+def extract_features(text):
+    lowered = clean_text(text).lower()
+    return {name: [term for term in values if term in lowered] for name, values in FEATURE_RULES.items()}
 
 
-def load_reranker():
-    tokenizer = AutoTokenizer.from_pretrained(RERANKER_NAME)
-    model = AutoModelForSequenceClassification.from_pretrained(RERANKER_NAME)
-    model.eval()
-    return tokenizer, model
+def compare_features(left, right):
+    details, values = [], []
+    for name in FEATURE_RULES:
+        left_values, right_values = left.get(name, []), right.get(name, [])
+        overlap = bool(set(left_values) & set(right_values))
+        if left_values or right_values:
+            values.append(100 if overlap else 0)
+        details.append({"feature": name, "proposed": ", ".join(left_values) or "Not detected", "related": ", ".join(right_values) or "Not detected", "overlap": overlap})
+    return (round(sum(values) / len(values)) if values else 0), details
 
 
-def rerank_pairs(pairs: list[tuple[str, str]], tokenizer, model) -> list[float]:
-    with torch.no_grad():
-        encoded = tokenizer(
-            [pair[0] for pair in pairs],
-            [pair[1] for pair in pairs],
-            padding=True,
-            truncation=True,
-            max_length=512,
-            return_tensors="pt",
-        )
-        logits = model(**encoded).logits.squeeze(-1)
-        return torch.sigmoid(logits).tolist()
+def evidence(target_chunks, reference_chunks):
+    candidates = [(pair_score(target["text"], reference["text"]), target, reference)
+                  for target in target_chunks for reference in reference_chunks]
+    score, target, reference = max(candidates, default=(0.0, {"page": "Document", "text": ""}, {"page": "Document", "text": ""}), key=lambda row: row[0])
+    shared = sorted(set(terms(target["text"])) & set(terms(reference["text"])), key=lambda term: (-len(term), term))[:4]
+    category = "Strong topical overlap" if score >= .35 and len(shared) >= 2 else "Methodological overlap" if shared else "No meaningful overlap"
+    reason = "Both passages discuss "+", ".join(shared[:3])+"." if shared else "The passages do not share sufficient specific lexical evidence for a meaningful overlap."
+    return {"reason": reason, "category": category, "shared_concepts": shared,
+            "source_excerpt": target["text"][:360], "source_page": target["page"],
+            "reference_excerpt": reference["text"][:360], "reference_page": reference["page"],
+            "passage_relevance": index(score, 1.0)}
 
 
-def classify_match(concepts: list[str], reranker_score: float) -> str:
-    specific_concepts = [concept for concept in concepts if concept not in GENERIC_METHOD_TERMS]
-    if reranker_score >= 0.6 and len(specific_concepts) >= 2:
-        return "Strong topical overlap"
-    if reranker_score >= 0.35 or concepts:
-        return "Methodological overlap"
-    return "No meaningful overlap"
+def cnn_encoder():
+    """Load only an explicitly identified, repository-trained CNN checkpoint."""
+    if not CNN_CHECKPOINT:
+        raise ValueError("SIMILARITY_CNN_CHECKPOINT is required when SIMILARITY_BACKEND=cnn")
+    checkpoint = Path(CNN_CHECKPOINT)
+    if not checkpoint.is_dir():
+        raise ValueError(f"CNN checkpoint directory does not exist: {checkpoint}")
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    from retrieval_models.cnn import encode_texts, load_checkpoint
+
+    model, vocabulary, manifest = load_checkpoint(checkpoint, "encoder")
+    if manifest.get("metadata", {}).get("parameter_origin") != "random initialization":
+        raise ValueError("The manuscript CNN checkpoint is not recorded as random-initialized.")
+    return model, vocabulary, encode_texts, manifest
 
 
-def explanation_for(category: str, concepts: list[str]) -> str:
-    if category == "No meaningful overlap":
-        return "The passages are not sufficiently related to treat this as a meaningful research overlap."
-    if category == "Methodological overlap":
-        return "Both passages use related methods, but the underlying research problem appears different."
-    if len(concepts) == 1:
-        return f"Both passages focus on {concepts[0]}."
-    if len(concepts) == 2:
-        return f"Both passages discuss {concepts[0]} and {concepts[1]}."
-    return f"Both passages discuss {concepts[0]}, {concepts[1]}, and {concepts[2]}."
+def cnn_scores(target_chunks, records):
+    """Return document and best-passage cosine scores for the shared CNN encoder."""
+    model, vocabulary, encode_texts, manifest = cnn_encoder()
+    target_texts = [chunk["text"] for chunk in target_chunks if chunk["text"].strip()]
+    if not target_texts:
+        raise ValueError("The uploaded document does not contain readable text.")
+    target_vectors = encode_texts(model, vocabulary, target_texts, 256)
+    result = []
+    for manuscript, text, chunks in records:
+        reference_texts = [chunk["text"] for chunk in chunks if chunk["text"].strip()]
+        if not reference_texts:
+            continue
+        reference_vectors = encode_texts(model, vocabulary, reference_texts, 256)
+        similarities = target_vectors @ reference_vectors.T
+        best_value, best_flat_index = similarities.reshape(-1).max(dim=0)
+        target_index = int(best_flat_index) // len(reference_texts)
+        reference_index = int(best_flat_index) % len(reference_texts)
+        # Aggregate the strongest three target/reference passage pairs for document ranking.
+        document_score = float(similarities.reshape(-1).topk(min(3, similarities.numel())).values.mean())
+        result.append((manuscript, text, chunks, document_score, float(best_value),
+                       target_chunks[target_index], chunks[reference_index]))
+    return result, manifest
 
 
-def evidence_chunks(manuscript: dict, cache: dict, tokenizer, model) -> tuple[list[dict], bool]:
-    key = manuscript["checksum"]
-    cache_entry = cache.get(key, {})
-    cached_chunks = cache_entry.get("evidence_chunks")
-    if cache_entry.get("evidence_version") == EVIDENCE_CACHE_VERSION and isinstance(cached_chunks, list) and cached_chunks:
-        return cached_chunks, False
+def minilm_encoder():
+    """Load the locally cached MiniLM baseline without downloading model weights."""
+    import torch
+    from torch.nn import functional as functional
+    from transformers import AutoModel, AutoTokenizer
 
-    chunks = extract_page_chunks(manuscript["file_path"])
-    if not chunks:
-        fallback = clean_text(" ".join([
-            manuscript.get("title") or "",
-            manuscript.get("abstract") or "",
-        ]))
-        chunks = [{"page": "Document", "text": fallback or "No readable text."}]
+    tokenizer = AutoTokenizer.from_pretrained(MINILM_MODEL, local_files_only=True)
+    model = AutoModel.from_pretrained(MINILM_MODEL, local_files_only=True).eval()
+    torch.set_num_threads(min(4, os.cpu_count() or 1))
 
-    vectors = encode([chunk["text"] for chunk in chunks], tokenizer, model)
-    cached_chunks = [
-        {"page": chunk["page"], "text": chunk["text"][:CHUNK_SIZE], "vector": vectors[index].tolist()}
-        for index, chunk in enumerate(chunks)
-    ]
-    cache_entry = cache.setdefault(key, {})
-    cache_entry["evidence_chunks"] = cached_chunks
-    cache_entry["evidence_version"] = EVIDENCE_CACHE_VERSION
-    return cached_chunks, True
+    def encode(texts, _vocabulary, _length, batch_size=8):
+        vectors = []
+        with torch.no_grad():
+            for start in range(0, len(texts), batch_size):
+                encoded = tokenizer(texts[start:start + batch_size], padding=True, truncation=True, max_length=512, return_tensors="pt")
+                output = model(**encoded).last_hidden_state
+                mask = encoded["attention_mask"].unsqueeze(-1).expand_as(output).float()
+                pooled = (output * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1e-9)
+                vectors.append(functional.normalize(pooled, p=2, dim=1))
+        return torch.cat(vectors) if vectors else torch.empty((0, model.config.hidden_size))
+
+    return None, None, encode, {"metadata": {"parameter_origin": "pretrained", "model": MINILM_MODEL}}
 
 
-def match_evidence(target_chunks: list[dict], target_vectors, reference_chunks: list[dict], reranker_tokenizer, reranker_model) -> dict:
-    reference_vectors = torch.tensor([chunk["vector"] for chunk in reference_chunks])
-    similarities = target_vectors @ reference_vectors.T
-    candidate_count = min(4, similarities.numel())
-    candidate_indexes = torch.topk(similarities.flatten(), candidate_count).indices.tolist()
-    candidate_pairs = []
-    candidate_locations = []
-    for candidate_index in candidate_indexes:
-        target_index, reference_index = divmod(candidate_index, similarities.shape[1])
-        candidate_pairs.append((target_chunks[target_index]["text"], reference_chunks[reference_index]["text"]))
-        candidate_locations.append((target_index, reference_index))
+def minilm_scores(target_chunks, records):
+    """Return document and best-passage cosine scores for the MiniLM baseline."""
+    _model, vocabulary, encode_texts, manifest = minilm_encoder()
+    target_texts = [chunk["text"] for chunk in target_chunks if chunk["text"].strip()]
+    if not target_texts:
+        raise ValueError("The uploaded document does not contain readable text.")
+    target_vectors = encode_texts(target_texts, vocabulary, 512)
+    result = []
+    for manuscript, text, chunks in records:
+        reference_texts = [chunk["text"] for chunk in chunks if chunk["text"].strip()]
+        if not reference_texts:
+            continue
+        reference_vectors = encode_texts(reference_texts, vocabulary, 512)
+        similarities = target_vectors @ reference_vectors.T
+        best_value, best_flat_index = similarities.reshape(-1).max(dim=0)
+        target_index = int(best_flat_index) // len(reference_texts)
+        reference_index = int(best_flat_index) % len(reference_texts)
+        document_score = float(similarities.reshape(-1).topk(min(3, similarities.numel())).values.mean())
+        result.append((manuscript, text, chunks, document_score, float(best_value),
+                       target_chunks[target_index], chunks[reference_index]))
+    return result, manifest
 
-    reranker_scores = rerank_pairs(candidate_pairs, reranker_tokenizer, reranker_model)
-    best_candidate = max(range(len(reranker_scores)), key=lambda index: reranker_scores[index])
-    target_index, reference_index = candidate_locations[best_candidate]
-    source = target_chunks[target_index]
-    reference = reference_chunks[reference_index]
-    concepts = shared_concepts(source["text"], reference["text"])
-    reranker_score = reranker_scores[best_candidate]
-    category = classify_match(concepts, reranker_score)
-    return {
-        "reason": explanation_for(category, concepts),
-        "category": category,
-        "shared_concepts": concepts,
-        "source_excerpt": source["text"][:360],
-        "source_page": source["page"],
-        "reference_excerpt": reference["text"][:360],
-        "reference_page": reference["page"],
-        "passage_similarity": max(0, min(100, round(reranker_score * 100))),
-    }
+
+def cnn_evidence(target, reference, cosine):
+    shared = sorted(set(terms(target["text"])) & set(terms(reference["text"])), key=lambda term: (-len(term), term))[:4]
+    normalized = max(0.0, min(1.0, (cosine + 1.0) / 2.0))
+    category = "CNN-ranked passage match" if normalized >= .75 else "CNN-ranked candidate passage"
+    reason = "The from-scratch CNN selected this passage pair; lexical context includes " + ", ".join(shared[:3]) + "." if shared else "The from-scratch CNN selected this passage pair; it has no asserted lexical overlap."
+    return {"reason": reason, "category": category, "shared_concepts": shared,
+            "source_excerpt": target["text"][:360], "source_page": target["page"],
+            "reference_excerpt": reference["text"][:360], "reference_page": reference["page"],
+            "passage_relevance": index(normalized, 1.0), "model_passage_cosine": round(cosine, 6)}
+
+
+def semantic_evidence(backend, target, reference, cosine):
+    evidence = cnn_evidence(target, reference, cosine)
+    evidence["category"] = f"{backend.upper()}-ranked passage match" if evidence["passage_relevance"] >= 75 else f"{backend.upper()}-ranked candidate passage"
+    evidence["reason"] = f"{backend.upper()} selected this passage pair; " + ("visible shared terms include " + ", ".join(evidence["shared_concepts"][:3]) + "." if evidence["shared_concepts"] else "it does not assert lexical overlap.")
+    return evidence
 
 
 def main():
+    if BACKEND not in {"lexical", "cnn", "minilm"}:
+        raise ValueError("SIMILARITY_BACKEND must be 'cnn' or 'minilm' (or legacy 'lexical').")
     request = json.load(sys.stdin)
-    cache_path = Path(request["cache_path"])
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    cache = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
-
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
-    model = AutoModel.from_pretrained(MODEL_NAME)
-    model.eval()
-    reranker_tokenizer, reranker_model = load_reranker()
-    torch.set_num_threads(min(4, os.cpu_count() or 1))
-
     proposal = request.get("proposal") or {}
-    proposal_text = clean_text(" ".join([
-        proposal.get("title") or "",
-        proposal.get("problem") or "",
-        proposal.get("existing_solutions") or "",
-        proposal.get("research_gaps") or "",
-        proposal.get("objectives") or "",
-        proposal.get("proposed_solution") or proposal.get("solution") or "",
-        proposal.get("target_users") or "",
-        proposal.get("technologies") or "",
-        proposal.get("methodology") or "",
-    ]))
-    target_text = clean_text(extract_text(request["document_path"]))
-    target_text = clean_text(" ".join([
-        target_text,
-        proposal_text,
-        proposal_text,
-    ]))
+    proposal_text = clean_text(" ".join(str(proposal.get(key) or "") for key in ("title", "problem", "existing_solutions", "research_gaps", "objectives", "proposed_solution", "solution", "target_users", "technologies", "methodology")))
+    target_chunks = extract_page_chunks(request["document_path"])
+    target_text = clean_text(" ".join(chunk["text"] for chunk in target_chunks) + " " + proposal_text)
     if not target_text:
         raise ValueError("The uploaded document does not contain readable text.")
-
-    target_vector = encode([target_text[:12000]], tokenizer, model)[0]
-    target_chunks = extract_page_chunks(request["document_path"])
-    if not target_chunks:
-        target_chunks = [{"page": "Uploaded document", "text": target_text[:CHUNK_SIZE]}]
     if proposal_text:
-        target_chunks.insert(0, {"page": "Proposal details", "text": proposal_text[:CHUNK_SIZE]})
-    target_vectors = encode([chunk["text"] for chunk in target_chunks], tokenizer, model)
-    target_features = extract_features(proposal_text + " " + target_text)
-    records = []
-    missing = []
-    manuscripts_skipped = 0
-    manuscripts = request.get("manuscripts", [])
-    cache_changed = False
-    weights = score_weights()
-
-    for manuscript in manuscripts:
-        key = manuscript["checksum"]
-        source_path = Path(manuscript.get("file_path") or "")
-        if not source_path.is_file():
-            manuscripts_skipped += 1
+        target_chunks.insert(0, {"page": "Proposal details", "text": proposal_text})
+    target_features = extract_features(target_text)
+    records, skipped = [], 0
+    for manuscript in request.get("manuscripts", []):
+        path = Path(manuscript.get("file_path") or "")
+        if not path.is_file():
+            skipped += 1
             continue
-
-        if key in cache and "vector" in cache[key] and "excerpt" in cache[key]:
-            manuscript["vector"] = cache[key]["vector"]
-            manuscript["excerpt"] = cache[key]["excerpt"]
-            manuscript["feature_text"] = cache[key].get("feature_text", "")
-        else:
-            try:
-                text = clean_text(extract_text(manuscript["file_path"]))
-            except Exception:
-                manuscripts_skipped += 1
-                continue
-            if not text:
-                manuscripts_skipped += 1
-                continue
-            text = clean_text(" ".join([
-                text,
-                manuscript.get("title") or "",
-                manuscript.get("abstract") or "",
-            ]))
-            missing.append((key, manuscript, text[:12000]))
-            manuscript["feature_text"] = text[:12000]
-        records.append(manuscript)
-
-    if missing:
-        vectors = encode([item[2] for item in missing], tokenizer, model)
-        for index, (key, manuscript, text) in enumerate(missing):
-            vector = vectors[index].tolist()
-            cache[key] = {"vector": vector, "excerpt": text[:320], "feature_text": text}
-            manuscript["vector"] = vector
-            manuscript["excerpt"] = text[:320]
-        cache_changed = True
-
+        try:
+            chunks = extract_page_chunks(path)
+        except Exception:
+            skipped += 1
+            continue
+        text = clean_text(" ".join(chunk["text"] for chunk in chunks) + " " + str(manuscript.get("title") or "") + " " + str(manuscript.get("abstract") or ""))
+        if not text:
+            skipped += 1
+            continue
+        records.append((manuscript, text, chunks or [{"page": "Document", "text": text}]))
+    if BACKEND == "cnn":
+        ranked_records, manifest = cnn_scores(target_chunks, records)
+        raw_scores = [row[3] for row in ranked_records]
+        maximum = max(raw_scores, default=0)
+    elif BACKEND == "minilm":
+        ranked_records, manifest = minilm_scores(target_chunks, records)
+        raw_scores = [row[3] for row in ranked_records]
+        maximum = max(raw_scores, default=0)
+    else:
+        ranked_records = [(manuscript, text, chunks, raw, None, None, None)
+                          for (manuscript, text, chunks), raw in zip(records, bm25_scores(target_text, [row[1] for row in records]))]
+        manifest = None
+        raw_scores = [row[3] for row in ranked_records]
+        maximum = max(raw_scores, default=0)
     matches = []
-    records_by_slug = {}
-    for manuscript in records:
-        records_by_slug[manuscript["slug"]] = manuscript
-        semantic_similarity = max(0, min(100, round(float(torch.tensor(manuscript["vector"]).dot(target_vector)) * 100)))
-        reference_features = extract_features(" ".join([
-            manuscript.get("feature_text", ""), manuscript.get("title", ""), manuscript.get("abstract", ""),
-        ]))
-        feature_similarity, feature_comparison = compare_features(target_features, reference_features)
-        matches.append({
-            "slug": manuscript["slug"],
-            "title": manuscript["title"],
-            "authors": manuscript.get("authors") or "Unknown authors",
-            "semantic_similarity": semantic_similarity,
-            "feature_similarity": feature_similarity,
-            "feature_comparison": feature_comparison,
-            "excerpt": manuscript.get("excerpt", "") or "No readable excerpt was found.",
-        })
-
-    ranked_matches = sorted(matches, key=lambda item: item["semantic_similarity"], reverse=True)[:100]
-    reviewed_matches = []
-    for match in ranked_matches[:10]:
-        reference_chunks, evidence_cache_changed = evidence_chunks(
-            records_by_slug[match["slug"]], cache, tokenizer, model
-        )
-        match.update(match_evidence(
-            target_chunks,
-            target_vectors,
-            reference_chunks,
-            reranker_tokenizer,
-            reranker_model,
-        ))
-        match["score_components"] = {
-            "semantic": match["semantic_similarity"],
-            "passage": match["passage_similarity"],
-            "feature": match["feature_similarity"],
-        }
-        match["score"] = composite_similarity(
-            match["semantic_similarity"],
-            match["passage_similarity"],
-            match["feature_similarity"],
-            weights,
-        )
-        cache_changed = cache_changed or evidence_cache_changed
-        reviewed_matches.append(match)
-
-    matches = sorted(reviewed_matches, key=lambda item: item["score"], reverse=True)
-    other_matches = [
-        {
-            **match,
-            "category": "Lower-ranked candidate",
-            "reason": "This candidate is outside the top 10 and was not individually passage-reranked.",
-        }
-        for match in ranked_matches[10:]
-    ]
-
-    feature_matrix = [
-        {
-            "slug": match["slug"],
-            "title": match["title"],
-            "score": match["score"],
-            "semantic_similarity": match["semantic_similarity"],
-            "passage_similarity": match["passage_similarity"],
-            "feature_similarity": match.get("feature_similarity", 0),
-            "features": match.get("feature_comparison", []),
-        }
-        for match in matches
-    ]
-
-    if cache_changed:
-        cache_path.write_text(json.dumps(cache), encoding="utf-8")
-
-    score = matches[0]["score"] if matches else 0
-    components = {
-        "weights": {name: round(value * 100) for name, value in weights.items()},
-        "top_match": matches[0]["score_components"] if matches else None,
-    }
-    print(json.dumps({
-        "score": score,
-        "matches": matches,
-        "other_matches": other_matches,
-        "feature_matrix": feature_matrix,
-        "papers_analyzed": len(records),
-        "manuscripts_skipped": manuscripts_skipped,
-        "algorithm_version": ALGORITHM_VERSION,
-        "score_components": components,
-    }))
+    for manuscript, text, chunks, raw, best_cosine, best_target, best_reference in ranked_records:
+        if BACKEND == "lexical" and raw <= 0:
+            continue
+        match = {"slug": manuscript["slug"], "title": manuscript["title"], "authors": manuscript.get("authors") or "Unknown authors", "excerpt": text[:320], "_chunks": chunks}
+        if BACKEND in {"cnn", "minilm"}:
+            document_score = index(max(0.0, min(1.0, (raw + 1.0) / 2.0)), 1.0)
+            match.update({"cnn_relevance": round(raw, 6), "cnn_relevance_index": index(raw, maximum),
+                          "model_similarity_score": document_score, "_cnn_best_cosine": best_cosine,
+                          "_cnn_target": best_target, "_cnn_reference": best_reference})
+            if BACKEND == "minilm":
+                match["minilm_relevance"] = match.pop("cnn_relevance")
+                match["minilm_relevance_index"] = match.pop("cnn_relevance_index")
+        else:
+            feature_score, comparison = compare_features(target_features, extract_features(text))
+            match.update({"lexical_relevance": round(raw, 6), "lexical_relevance_index": index(raw, maximum)})
+            match["feature_similarity"] = feature_score
+            match["feature_comparison"] = comparison
+        matches.append(match)
+    relevance_key = f"{BACKEND}_relevance" if BACKEND in {"cnn", "minilm"} else "lexical_relevance"
+    relevance_index_key = f"{BACKEND}_relevance_index" if BACKEND in {"cnn", "minilm"} else "lexical_relevance_index"
+    matches.sort(key=lambda match: (-match[relevance_key], match["slug"]))
+    ranked, reviewed = matches[:100], []
+    for match in ranked[:10]:
+        if BACKEND in {"cnn", "minilm"}:
+            match.update(semantic_evidence(BACKEND, match.pop("_cnn_target"), match.pop("_cnn_reference"), match.pop("_cnn_best_cosine")))
+            match["passage_similarity_score"] = match["passage_relevance"]
+            match["score_components"] = {"model": match["model_similarity_score"], "passage": match["passage_similarity_score"]}
+            match["score"] = round(match["model_similarity_score"] * .7 + match["passage_similarity_score"] * .3)
+        else:
+            match.update(evidence(target_chunks, match.pop("_chunks")))
+            match["score_components"] = {"retrieval": match[relevance_index_key], "passage": match["passage_relevance"], "feature": match["feature_similarity"]}
+            match["score"] = round(match[relevance_index_key] * .5 + match["passage_relevance"] * .3 + match["feature_similarity"] * .2)
+        match.pop("_chunks", None)
+        reviewed.append(match)
+    reviewed.sort(key=lambda match: (-match["score"], match["slug"]))
+    internal_keys = {"_chunks", "_cnn_best_cosine", "_cnn_target", "_cnn_reference"}
+    other = [{key: value for key, value in match.items() if key not in internal_keys} | {"category": "Lower-ranked candidate", "reason": "This candidate is outside the top 10 and was not individually passage-reranked."} for match in ranked[10:]]
+    matrix = [{"slug": match["slug"], "title": match["title"], "score": match["score"], relevance_key: match[relevance_key], "model_similarity_score": match.get("model_similarity_score"), "passage_relevance": match["passage_relevance"], "passage_similarity_score": match.get("passage_similarity_score"), "feature_similarity": match.get("feature_similarity"), "features": match.get("feature_comparison", [])} for match in reviewed]
+    print(json.dumps({"score": reviewed[0]["score"] if reviewed else 0, "matches": reviewed, "other_matches": other, "feature_matrix": matrix,
+                      "papers_analyzed": len(records), "manuscripts_skipped": skipped, "algorithm_version": ALGORITHM_VERSION,
+                      "score_components": {"backend": {"retrieval": BACKEND, "passage_reranker": BACKEND},
+                                           "model": MINILM_MODEL if BACKEND == "minilm" else str(CNN_CHECKPOINT) if BACKEND == "cnn" else None,
+                                           "checkpoint_parameter_origin": manifest.get("metadata", {}).get("parameter_origin") if manifest else None,
+                                           "weights": {"model": 70, "passage": 30} if BACKEND in {"cnn", "minilm"} else {"lexical": 50, "passage": 30, "feature": 20},
+                                           "benchmark_note": "Similarity scores are model relevance scores, not accuracy. No human-labeled accuracy benchmark is available for this manuscript task." if BACKEND in {"cnn", "minilm"} else None,
+                                           "benchmark": ({"label": "Weak same-source validation proxy (not accuracy)", "recall_at_10": 21.38, "mrr": 9.89} if BACKEND == "cnn" else {"label": "Historical weak title-to-own-passage proxy (not accuracy)", "recall_at_10": 99.66, "mrr": 97.79} if BACKEND == "minilm" else None),
+                                           "top_match": reviewed[0]["score_components"] if reviewed else None}}))
 
 
 if __name__ == "__main__":

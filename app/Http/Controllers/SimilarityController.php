@@ -55,6 +55,7 @@ class SimilarityController extends Controller
             'target_users' => ['nullable', 'string', 'max:255'],
             'technologies' => ['nullable', 'string', 'max:255'],
             'document' => ['nullable', 'file', 'mimes:pdf,docx', 'max:'.config('services.similarity.max_upload_kb', 51200)],
+            'model' => ['nullable', 'in:cnn,minilm'],
         ]);
 
         $path = $request->session()->pull('similarity_pending_upload');
@@ -78,7 +79,8 @@ class SimilarityController extends Controller
         try {
             $analysis = $analyzer->analyze(
                 Storage::disk('local')->path($path),
-                collect($validated)->except('document')->all(),
+                collect($validated)->except(['document', 'model'])->all(),
+                $validated['model'] ?? null,
             );
 
             $proposal = collect($validated)->except('document')->all();
@@ -203,7 +205,7 @@ class SimilarityController extends Controller
 
         return response()->streamDownload(function () use ($report): void {
             $handle = fopen('php://output', 'w');
-            fputcsv($handle, ['Report ID', 'Created At', 'Algorithm Version', 'Similarity Index', 'Papers Analyzed', 'Manuscripts Skipped', 'Manuscript', 'Semantic Similarity', 'Passage Relevance', 'Feature Similarity', 'Category']);
+            fputcsv($handle, ['Report ID', 'Created At', 'Algorithm Version', 'Similarity Score', 'Papers Analyzed', 'Manuscripts Skipped', 'Manuscript', 'Model Similarity Score', 'Passage Similarity Score', 'Category']);
             foreach ($report->matches ?? [] as $match) {
                 fputcsv($handle, [
                     $report->id,
@@ -213,9 +215,8 @@ class SimilarityController extends Controller
                     $report->papers_analyzed,
                     $report->manuscripts_skipped,
                     $match['title'] ?? $match['slug'] ?? 'Unknown',
-                    $match['semantic_similarity'] ?? $match['score'] ?? '',
-                    $match['passage_similarity'] ?? '',
-                    $match['feature_similarity'] ?? '',
+                    $match['model_similarity_score'] ?? $match['semantic_similarity'] ?? $match['score'] ?? '',
+                    $match['passage_similarity_score'] ?? $match['passage_relevance'] ?? $match['passage_similarity'] ?? '',
                     $match['category'] ?? '',
                 ]);
             }

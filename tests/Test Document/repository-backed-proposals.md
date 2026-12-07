@@ -11,7 +11,7 @@ The WAV files are copies of the verified 17-second English Phase 8 pitch. They t
 Expected match: approximately 100%, with `arXiv 2608.22081v1` among the strongest results.
 
 - Supporting document: `01_source_aware_rag.pdf`
-- Pitch: `01_source_aware_rag_pitch.wav`
+- Pitch: `01_source_aware_rag_pitch.mp4`
 
 ### Project Title
 
@@ -76,7 +76,7 @@ Build a controlled multi-source corpus, define labeled queries, benchmark global
 ### Team Member 1 Name
 
 ```text
-Nadia Chen
+Nadia Test
 ```
 
 ### Team Member 1 Role
@@ -96,7 +96,7 @@ Select **Add another member**, then enter:
 ### Team Member 2 Name
 
 ```text
-Julian Park
+Julian Test
 ```
 
 ### Team Member 2 Role

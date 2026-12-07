@@ -43,7 +43,7 @@ class AuthorizationTest extends TestCase
 
         $this->actingAs($otherStudent)
             ->get(route('similarity-result', ['report' => $report->id]))
-            ->assertForbidden();
+            ->assertRedirect(route('assessment-result'));
         $this->actingAs($otherStudent)
             ->get(route('similarity-report.export', $report))
             ->assertForbidden();

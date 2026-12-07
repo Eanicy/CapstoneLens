@@ -10,22 +10,28 @@ class ResearchResultRanker
      * @param  array<string, mixed>  $proposalFields
      * @return array<int, array<string, mixed>>
      */
-    public function prepare(array $onlineWorks, array $localSources, array $proposalFields, ?int $limit = null): array
+    public function prepare(array $onlineWorks, array $localSources, array $proposalFields, ?int $limit = null, bool $retainCandidatesForModelComparison = false): array
     {
         $sources = [
             ...array_map(fn (array $source): array => $this->normalizeLocal($source), $localSources),
             ...array_map(fn (array $work): array => $this->normalizeOnline($work), $onlineWorks),
         ];
         $sources = $this->deduplicate($sources);
-        $proposalTerms = $this->terms(implode(' ', array_filter($proposalFields, 'is_scalar')));
-
+        $ranker = new LexicalRanker;
+        $hasQuery = $ranker->terms(implode(' ', $proposalFields)) !== [];
+        $sources = $ranker->rank($sources, $proposalFields);
+        if ($hasQuery) {
+            // OpenAlex's semantic endpoint can return meaningfully related work
+            // without sharing literal terms. Keep those provider-ranked sources;
+            // lexical filtering remains appropriate for the local corpus only.
+            $sources = array_values(array_filter($sources, fn (array $source): bool => ($source['source_type'] === 'online_academic'
+                && is_numeric($source['openalex_semantic_score'] ?? null))
+                || $source['lexical_relevance'] > 0
+                || ($retainCandidatesForModelComparison && $source['source_type'] === 'local_manuscript')));
+        }
         foreach ($sources as &$source) {
-            $sourceTerms = $this->terms(implode(' ', [
-                $source['title'],
-                $source['abstract_excerpt'],
-                implode(' ', $source['authors']),
-            ]));
-            $sharedConcepts = array_values(array_intersect($proposalTerms, $sourceTerms));
+            $sourceTerms = $this->terms(implode(' ', [$source['title'], $source['abstract_excerpt']]));
+            $sharedConcepts = $source['shared_concepts'];
             $source['matched_proposal_fields'] = $this->matchedFields($proposalFields, $sourceTerms);
             $source['shared_concepts'] = array_slice($sharedConcepts, 0, 8);
             $source['similarity_level'] = $this->relationship(count($sharedConcepts));
@@ -36,11 +42,14 @@ class ResearchResultRanker
             $source['relevance_reason'] = $sharedConcepts === []
                 ? 'Included for cautious comparison based on the available metadata.'
                 : 'Included because its available metadata overlaps with proposal concepts.';
-            $source['_rank'] = count($sharedConcepts);
+            $source['_rank'] = $source['source_type'] === 'online_academic' && is_numeric($source['openalex_semantic_score'] ?? null)
+                ? (float) $source['openalex_semantic_score']
+                : $source['lexical_relevance'];
         }
         unset($source);
 
-        usort($sources, fn (array $left, array $right): int => $right['_rank'] <=> $left['_rank']);
+        usort($sources, fn (array $left, array $right): int => ($right['_rank'] <=> $left['_rank'])
+            ?: strnatcmp((string) $left['source_id'], (string) $right['source_id']));
 
         $ranked = array_map(function (array $source): array {
             unset($source['_rank']);
@@ -60,6 +69,8 @@ class ResearchResultRanker
         $providerId = basename(rtrim($providerId, '/'));
         $doi = $this->doi($work['doi'] ?? null);
         $url = $doi ? 'https://doi.org/'.$doi : $this->safeOnlineUrl($work['landing_page_url'] ?? null, $providerId);
+        $pdfUrl = $this->safePdfUrl(data_get($work, 'best_oa_location.pdf_url'));
+        $abstract = $this->rebuildAbstract($work['abstract_inverted_index'] ?? []);
 
         return $this->baseSource([
             'source_type' => 'online_academic',
@@ -73,7 +84,10 @@ class ResearchResultRanker
             'venue' => data_get($work, 'primary_location.source.display_name'),
             'doi' => $doi,
             'url' => $url,
-            'abstract_excerpt' => $this->excerpt($this->rebuildAbstract($work['abstract_inverted_index'] ?? [])),
+            'reader_url' => $pdfUrl ?? $url,
+            'abstract_text' => $abstract,
+            'abstract_excerpt' => $this->excerpt($abstract),
+            'openalex_semantic_score' => is_numeric($work['relevance_score'] ?? null) ? (float) $work['relevance_score'] : null,
         ]);
     }
 
@@ -94,7 +108,9 @@ class ResearchResultRanker
             'venue' => $source['venue'] ?? null,
             'doi' => $this->doi($source['doi'] ?? null),
             'url' => $this->safeLocalUrl($source['url'] ?? null),
+            'reader_url' => $this->safeLocalUrl($source['reader_url'] ?? null),
             'abstract_excerpt' => $this->excerpt((string) ($source['abstract_excerpt'] ?? '')),
+            'abstract_text' => (string) ($source['abstract_text'] ?? $source['abstract_excerpt'] ?? ''),
         ]);
     }
 
@@ -235,6 +251,13 @@ class ResearchResultRanker
         $url = filter_var($url, FILTER_VALIDATE_URL);
 
         return is_string($url) && str_starts_with($url, 'http') ? $url : null;
+    }
+
+    private function safePdfUrl(mixed $url): ?string
+    {
+        $url = filter_var($url, FILTER_VALIDATE_URL);
+
+        return is_string($url) && str_starts_with($url, 'https://') ? $url : null;
     }
 
     private function excerpt(string $text): string
